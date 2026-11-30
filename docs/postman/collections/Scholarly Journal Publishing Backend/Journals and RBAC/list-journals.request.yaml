@@ -1,0 +1,15 @@
+$kind: http-request
+name: Browse active journals (public directory)
+order: 1000
+method: GET
+url: '{{baseUrl}}/api/v1/journals?page=1&page_size=20'
+auth:
+  type: noauth
+queryParams:
+  - key: page
+    value: '1'
+  - key: page_size
+    value: '20'
+  - key: search
+    value: ''
+    disabled: true

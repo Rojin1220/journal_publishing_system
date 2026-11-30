@@ -1,0 +1,18 @@
+$kind: http-request
+name: Issue a formal editorial decision
+order: 1000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/decisions'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "decision": "minor_revision",
+      "decision_letter": "Dear Author, after careful review we request minor revisions.",
+      "override_reason": null
+    }

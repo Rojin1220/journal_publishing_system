@@ -1,0 +1,16 @@
+$kind: http-request
+name: "List the authenticated reviewer's own review invitations"
+order: 4000
+method: GET
+url: '{{baseUrl}}/api/v1/review-invitations?page=1&page_size=20'
+queryParams:
+  - key: page
+    value: '1'
+  - key: page_size
+    value: '20'
+  - key: status
+    value: ''
+    disabled: true
+  - key: manuscript_id
+    value: ''
+    disabled: true

@@ -1,0 +1,10 @@
+$kind: http-request
+name: Download a specific manuscript version PDF
+order: 7000
+method: GET
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/versions/{{version_number}}/download'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+  - key: version_number
+    value: '1'

@@ -1,0 +1,16 @@
+$kind: http-request
+name: List all users (paginated)
+order: 1000
+method: GET
+url: '{{baseUrl}}/api/v1/admin/users?page=1&page_size=20'
+queryParams:
+  - key: page
+    value: '1'
+  - key: page_size
+    value: '20'
+  - key: is_active
+    value: ''
+    disabled: true
+  - key: search
+    value: ''
+    disabled: true

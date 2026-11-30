@@ -1,0 +1,25 @@
+$kind: http-request
+name: Create a new manuscript draft
+order: 1000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "journal_id": 1,
+      "title": "A Study on Example Science",
+      "abstract": "This paper investigates example science phenomena.",
+      "keywords": ["example", "science", "research"],
+      "subject_area": "Computer Science",
+      "co_authors": [
+        {
+          "full_name": "Jane Smith",
+          "email": "jane@example.com",
+          "affiliation": "MIT",
+          "is_corresponding": true
+        }
+      ]
+    }

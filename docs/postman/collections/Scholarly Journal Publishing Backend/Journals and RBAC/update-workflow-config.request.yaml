@@ -1,0 +1,23 @@
+$kind: http-request
+name: Update journal workflow configuration
+order: 6000
+method: PATCH
+url: '{{baseUrl}}/api/v1/journals/{{journal_id}}/workflow-config'
+pathVariables:
+  - key: journal_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "anonymity_mode": "double_anonymous",
+      "min_reviewers": 2,
+      "require_desk_review": true,
+      "require_plagiarism_check": false,
+      "desk_review_sla_days": 7,
+      "review_sla_days": 30,
+      "decision_sla_days": 14,
+      "revision_sla_days": 60
+    }

@@ -1,0 +1,19 @@
+$kind: http-request
+name: Upload a new manuscript PDF version
+order: 5000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/versions'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+body:
+  type: formdata
+  content:
+    - key: file
+      type: file
+      src: ''
+      description: Manuscript PDF file
+    - key: response_to_reviewers
+      type: text
+      value: ''
+      description: Optional response-to-reviewers letter

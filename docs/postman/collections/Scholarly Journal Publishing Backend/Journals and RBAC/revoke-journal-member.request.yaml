@@ -1,0 +1,10 @@
+$kind: http-request
+name: Revoke a per-journal role
+order: 9000
+method: DELETE
+url: '{{baseUrl}}/api/v1/journals/{{journal_id}}/members/{{membership_id}}'
+pathVariables:
+  - key: journal_id
+    value: '1'
+  - key: membership_id
+    value: '1'

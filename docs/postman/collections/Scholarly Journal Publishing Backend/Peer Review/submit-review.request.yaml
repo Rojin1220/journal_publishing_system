@@ -1,0 +1,22 @@
+$kind: http-request
+name: Submit a structured peer review
+order: 8000
+method: POST
+url: '{{baseUrl}}/api/v1/review-invitations/{{invitation_id}}/review'
+pathVariables:
+  - key: invitation_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "originality_score": 4,
+      "methodology_score": 4,
+      "clarity_score": 3,
+      "significance_score": 4,
+      "recommendation": "minor_revision",
+      "comments_to_author": "The paper is well-written but needs minor revisions.",
+      "confidential_comments_to_editor": "I recommend acceptance after minor revisions."
+    }

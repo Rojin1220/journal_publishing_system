@@ -1,0 +1,12 @@
+$kind: http-request
+name: List reviews for a manuscript
+order: 3000
+method: GET
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/reviews'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+queryParams:
+  - key: review_round
+    value: ''
+    disabled: true

@@ -1,0 +1,8 @@
+$kind: http-request
+name: List manuscript version history
+order: 6000
+method: GET
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/versions'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
