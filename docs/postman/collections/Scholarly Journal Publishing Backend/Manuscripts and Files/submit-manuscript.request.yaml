@@ -1,0 +1,16 @@
+$kind: http-request
+name: Submit a completed draft manuscript
+order: 8000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/submit'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "note": "Submitting for peer review."
+    }

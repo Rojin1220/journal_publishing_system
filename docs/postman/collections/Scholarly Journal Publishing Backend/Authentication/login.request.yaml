@@ -1,0 +1,24 @@
+$kind: http-request
+name: Log in with email and password
+order: 2000
+method: POST
+url: '{{baseUrl}}/api/v1/auth/login'
+auth:
+  type: noauth
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "email": "user@example.com",
+      "password": "password123"
+    }
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      const json = pm.response.json();
+      if (json.access_token) {
+        pm.collectionVariables.set("accessToken", json.access_token);
+      }

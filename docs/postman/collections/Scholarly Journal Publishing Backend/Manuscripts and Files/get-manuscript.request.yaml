@@ -1,0 +1,8 @@
+$kind: http-request
+name: Inspect manuscript details
+order: 3000
+method: GET
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}'
+pathVariables:
+  - key: manuscript_id
+    value: '1'

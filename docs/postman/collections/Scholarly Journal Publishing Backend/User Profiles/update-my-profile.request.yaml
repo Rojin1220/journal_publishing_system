@@ -1,0 +1,18 @@
+$kind: http-request
+name: "Update the authenticated user's profile"
+order: 2000
+method: PATCH
+url: '{{baseUrl}}/api/v1/users/me'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "full_name": "Jane Doe",
+      "affiliation": "MIT",
+      "bio": "Researcher in distributed systems.",
+      "orcid": "0000-0000-0000-0000",
+      "expertise_keywords": ["distributed systems", "cloud computing"],
+      "max_active_reviews": 3
+    }

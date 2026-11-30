@@ -1,0 +1,8 @@
+$kind: http-request
+name: Inspect a single review invitation
+order: 5000
+method: GET
+url: '{{baseUrl}}/api/v1/review-invitations/{{invitation_id}}'
+pathVariables:
+  - key: invitation_id
+    value: '1'

@@ -1,0 +1,16 @@
+$kind: http-request
+name: Move submitted manuscript into desk review
+order: 12000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/desk-review'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "note": "Starting desk review."
+    }

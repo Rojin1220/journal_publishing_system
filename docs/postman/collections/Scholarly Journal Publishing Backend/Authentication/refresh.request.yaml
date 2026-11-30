@@ -1,0 +1,15 @@
+$kind: http-request
+name: Refresh an access token
+order: 3000
+method: POST
+url: '{{baseUrl}}/api/v1/auth/refresh'
+auth:
+  type: noauth
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "refresh_token": "{{refreshToken}}"
+    }

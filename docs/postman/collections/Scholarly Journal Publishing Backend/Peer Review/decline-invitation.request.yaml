@@ -1,0 +1,16 @@
+$kind: http-request
+name: Decline a pending review invitation
+order: 7000
+method: POST
+url: '{{baseUrl}}/api/v1/review-invitations/{{invitation_id}}/decline'
+pathVariables:
+  - key: invitation_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "decline_reason": "I have a conflict of interest."
+    }

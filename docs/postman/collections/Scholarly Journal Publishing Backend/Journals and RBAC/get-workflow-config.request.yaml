@@ -1,0 +1,8 @@
+$kind: http-request
+name: View journal workflow configuration
+order: 5000
+method: GET
+url: '{{baseUrl}}/api/v1/journals/{{journal_id}}/workflow-config'
+pathVariables:
+  - key: journal_id
+    value: '1'

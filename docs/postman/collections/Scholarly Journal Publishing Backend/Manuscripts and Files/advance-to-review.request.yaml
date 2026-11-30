@@ -1,0 +1,16 @@
+$kind: http-request
+name: Advance manuscript to peer review
+order: 14000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/advance-to-review'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "note": "Advancing to peer review."
+    }

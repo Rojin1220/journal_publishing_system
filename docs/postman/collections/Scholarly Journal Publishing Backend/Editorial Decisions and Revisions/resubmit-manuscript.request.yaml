@@ -1,0 +1,16 @@
+$kind: http-request
+name: Resubmit a revised manuscript
+order: 3000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/resubmit'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "note": "Resubmitting with all requested revisions addressed."
+    }

@@ -1,0 +1,17 @@
+$kind: http-request
+name: Assign a per-journal role
+order: 8000
+method: POST
+url: '{{baseUrl}}/api/v1/journals/{{journal_id}}/members'
+pathVariables:
+  - key: journal_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "user_id": 2,
+      "role": "reviewer"
+    }

@@ -1,0 +1,10 @@
+$kind: http-request
+name: "Inspect a journal's public metadata and policies"
+order: 3000
+method: GET
+url: '{{baseUrl}}/api/v1/journals/{{journal_id}}'
+auth:
+  type: noauth
+pathVariables:
+  - key: journal_id
+    value: '1'

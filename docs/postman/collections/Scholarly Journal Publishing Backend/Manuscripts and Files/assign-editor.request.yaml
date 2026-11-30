@@ -1,0 +1,16 @@
+$kind: http-request
+name: Assign a Handling Editor
+order: 11000
+method: POST
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/assign-editor'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "editor_id": 2
+    }

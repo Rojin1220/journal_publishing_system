@@ -1,0 +1,17 @@
+$kind: http-request
+name: Update or deactivate a journal (System Admin only)
+order: 4000
+method: PATCH
+url: '{{baseUrl}}/api/v1/journals/{{journal_id}}'
+pathVariables:
+  - key: journal_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "title": "Updated Journal Title",
+      "is_active": true
+    }

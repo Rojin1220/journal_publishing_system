@@ -1,0 +1,8 @@
+$kind: http-request
+name: View immutable status transition audit history
+order: 10000
+method: GET
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}/status-history'
+pathVariables:
+  - key: manuscript_id
+    value: '1'

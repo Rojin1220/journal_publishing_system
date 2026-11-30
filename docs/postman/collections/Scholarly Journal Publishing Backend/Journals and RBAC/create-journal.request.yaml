@@ -1,0 +1,22 @@
+$kind: http-request
+name: Create a new journal (System Admin only)
+order: 2000
+method: POST
+url: '{{baseUrl}}/api/v1/journals'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "title": "Journal of Example Science",
+      "slug": "journal-of-example-science",
+      "issn": "1234-5678",
+      "description": "A journal for example science research.",
+      "scope_keywords": ["example", "science"],
+      "publisher_name": "Example Publisher",
+      "doi_prefix": "10.9999",
+      "apc_enabled": false,
+      "apc_amount_cents": 0,
+      "apc_currency": "USD"
+    }

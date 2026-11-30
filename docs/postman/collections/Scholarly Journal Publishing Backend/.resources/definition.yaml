@@ -1,0 +1,13 @@
+$kind: collection
+name: Scholarly Journal Publishing Backend
+description: REST API for the Integrated Scholarly Journal Publishing and Peer-Review Management System.
+variables:
+  - key: baseUrl
+    value: 'http://127.0.0.1:8000'
+  - key: accessToken
+    value: ''
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{accessToken}}'

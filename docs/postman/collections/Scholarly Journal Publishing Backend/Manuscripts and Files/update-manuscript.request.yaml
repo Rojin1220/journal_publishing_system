@@ -1,0 +1,18 @@
+$kind: http-request
+name: Update a manuscript draft
+order: 4000
+method: PATCH
+url: '{{baseUrl}}/api/v1/manuscripts/{{manuscript_id}}'
+pathVariables:
+  - key: manuscript_id
+    value: '1'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "title": "Updated Manuscript Title",
+      "abstract": "Updated abstract text.",
+      "keywords": ["updated", "keywords"]
+    }

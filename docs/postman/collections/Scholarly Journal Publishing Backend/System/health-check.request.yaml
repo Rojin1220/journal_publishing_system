@@ -1,0 +1,7 @@
+$kind: http-request
+name: Service health check
+order: 1000
+method: GET
+url: '{{baseUrl}}/health'
+auth:
+  type: noauth
