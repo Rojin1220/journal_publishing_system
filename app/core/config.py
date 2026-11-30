@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     storage_dir: str = "./storage"
     max_upload_size_bytes: int = 20 * 1024 * 1024
 
+    orcid_api_base_url: str = "https://pub.orcid.org/v3.0"
+    orcid_timeout_seconds: float = 10.0
+
+
     @property
     def cors_origin_list(self) -> list[str]:
         """Return parsed, non-empty CORS origins."""
@@ -45,3 +49,4 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return cached application settings."""
     return Settings()
+
