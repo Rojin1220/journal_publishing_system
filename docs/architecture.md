@@ -18,8 +18,8 @@ flowchart TD
     Adapters --> FS["Local Filesystem Storage (./storage)"]
 ```
 
-- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal and cross-journal RBAC dependencies (`get_current_user`, `require_system_admin`, `require_chief_editor_or_admin`, `require_journal_roles`), and structured JSON error envelopes. Never contains raw business rules.
-- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), active-user guards and minimal-projection directory search (`user_service.py`, `journal_service.py`), role- and anonymity-aware DTO projection (`manuscript_service.py`, `review_service.py`, `workflow_service.py`), conflict-of-interest checks, and acceptance quality gates (`decision_service.py`).
+- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal and cross-journal RBAC dependencies (`get_current_user`, `require_system_admin`, `require_chief_editor_or_admin`, `require_journal_roles`), and structured JSON error envelopes. Never contains raw business rules. Application startup (`app/main.py` + `app/core/config.py`) also enforces a fail-fast production JWT secret guard when `ENVIRONMENT=production`.
+- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), active-user guards and minimal-projection directory search (`user_service.py`, `journal_service.py`), editorial Self-COI recusal (`is_manuscript_author_or_coauthor` + `has_editorial_access`), round-scoped reviewer version access, role- and anonymity-aware DTO/filename projection (`manuscript_service.py`, `review_service.py`, `workflow_service.py`), review invitation cancellation, conflict-of-interest checks, and acceptance quality gates (`decision_service.py`).
 - **Data / ORM Layer (`app/models/`, `alembic/versions/`):** Declarative SQLAlchemy 2.0 models with explicit foreign keys, unique constraints, check constraints, and portable Alembic migrations.
 - **Adapter Layer (`app/adapters/`):** Abstract interfaces with zero-cost local defaults (`LocalFilesystemStorageAdapter`, plus upcoming `EmailAdapter`, `PlagiarismProvider`, and `OrcidClient`) cleanly overridable in `pytest` via FastAPI dependency overrides.
 
@@ -235,16 +235,22 @@ sequenceDiagram
     participant DB as Relational DB
 
     Editor->>API: POST /manuscripts/{id}/invitations (reviewer_id)
-    API->>DB: Verify reviewer role, COI (not author/co-author), no duplicate
+    API->>DB: Verify non-conflicted editor access, reviewer role, COI (not author/co-author/calling/assigned editor), no duplicate
     API-->>Editor: 201 ReviewInvitation (status=pending)
+
+    opt Editor cancels open invitation before review submission
+        Editor->>API: POST /review-invitations/{inv_id}/cancel
+        API->>DB: Transition pending/accepted -> cancelled (revokes reviewer access)
+        API-->>Editor: 200 ReviewInvitation (status=cancelled)
+    end
 
     Reviewer->>API: POST /review-invitations/{inv_id}/accept
     API->>DB: Transition invitation pending -> accepted
     API-->>Reviewer: 200 ReviewInvitation (status=accepted)
 
-    Reviewer->>API: GET /manuscripts/{id}
-    API->>DB: Load manuscript + workflow_config (double_anonymous)
-    API-->>Reviewer: 200 ManuscriptResponse (submitter_id=null, co_authors=[])
+    Reviewer->>API: GET /manuscripts/{id} & GET /versions/{v}/download
+    API->>DB: Enforce round-scoped version access + workflow_config (double_anonymous)
+    API-->>Reviewer: 200 Masked ManuscriptResponse & PDF (filename="manuscript_{id}_v{v}.pdf")
 
     Reviewer->>API: GET /manuscripts/{id}/status-history
     API->>DB: Load status history + workflow_config (double_anonymous)

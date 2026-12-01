@@ -2,7 +2,10 @@
 
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_DEV_JWT_SECRET_KEY = "dev-only-insecure-secret-key-change-in-production-32chars"
 
 
 class Settings(BaseSettings):
@@ -20,7 +23,7 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./journal.db"
 
-    jwt_secret_key: str = "dev-only-insecure-secret-key-change-in-production-32chars"
+    jwt_secret_key: str = DEFAULT_DEV_JWT_SECRET_KEY
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
@@ -34,6 +37,22 @@ class Settings(BaseSettings):
 
     storage_dir: str = "./storage"
     max_upload_size_bytes: int = 20 * 1024 * 1024
+
+    def validate_runtime_security(self) -> None:
+        """Fail fast if production starts with an empty or default development JWT secret."""
+        if self.environment.strip().lower() != "production":
+            return
+        secret = self.jwt_secret_key.strip()
+        if not secret or secret == DEFAULT_DEV_JWT_SECRET_KEY:
+            raise ValueError(
+                "Refusing to start in production without a custom non-default JWT_SECRET_KEY. "
+                "Set JWT_SECRET_KEY to a strong, unique secret."
+            )
+
+    @model_validator(mode="after")
+    def _check_runtime_security(self) -> "Settings":
+        self.validate_runtime_security()
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

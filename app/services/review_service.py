@@ -42,7 +42,7 @@ def _get_invitation_or_404(db: Session, invitation_id: int) -> ReviewInvitation:
     invitation = db.scalar(
         select(ReviewInvitation)
         .options(
-            selectinload(ReviewInvitation.manuscript),
+            selectinload(ReviewInvitation.manuscript).selectinload(Manuscript.co_authors),
             selectinload(ReviewInvitation.reviewer),
             selectinload(ReviewInvitation.review),
         )
@@ -195,24 +195,29 @@ def invite_reviewer(
             details={"journal_id": manuscript.journal_id, "reviewer_id": reviewer.id},
         )
 
-    if manuscript.submitter_id == reviewer.id:
+    if manuscript_service.is_manuscript_author_or_coauthor(
+        manuscript=manuscript,
+        user=reviewer,
+    ):
         raise ConflictError(
-            "Cannot invite the submitting author to review their own manuscript.",
+            "Cannot invite an author or co-author of this manuscript as a reviewer.",
             code="reviewer_conflict_of_interest",
             details={"manuscript_id": manuscript.id, "reviewer_id": reviewer.id},
         )
 
-    reviewer_email_lower = reviewer.email.strip().lower()
-    for co_author in manuscript.co_authors:
-        if (
-            co_author.user_id == reviewer.id
-            or co_author.email.strip().lower() == reviewer_email_lower
-        ):
-            raise ConflictError(
-                "Cannot invite a co-author of this manuscript as a reviewer.",
-                code="reviewer_conflict_of_interest",
-                details={"manuscript_id": manuscript.id, "reviewer_id": reviewer.id},
-            )
+    if reviewer.id == current_user.id:
+        raise ConflictError(
+            "Cannot invite yourself as a reviewer for this manuscript.",
+            code="reviewer_conflict_of_interest",
+            details={"manuscript_id": manuscript.id, "reviewer_id": reviewer.id},
+        )
+
+    if manuscript.assigned_editor_id is not None and reviewer.id == manuscript.assigned_editor_id:
+        raise ConflictError(
+            "Cannot invite the manuscript's assigned Handling Editor as a reviewer.",
+            code="reviewer_conflict_of_interest",
+            details={"manuscript_id": manuscript.id, "reviewer_id": reviewer.id},
+        )
 
     existing_active = db.scalar(
         select(ReviewInvitation.id).where(
@@ -410,6 +415,44 @@ def decline_invitation(
     invitation.status = ReviewInvitationStatus.DECLINED.value
     invitation.responded_at = datetime.now(UTC)
     invitation.decline_reason = decline_reason
+    db.add(invitation)
+    db.commit()
+
+    loaded = _get_invitation_or_404(db, invitation.id)
+    return _to_invitation_response(loaded)
+
+
+def cancel_invitation(
+    db: Session,
+    *,
+    invitation_id: int,
+    current_user: User,
+) -> ReviewInvitationResponse:
+    """Cancel a pending or unreviewed accepted invitation (editorial access required)."""
+    invitation = _get_invitation_or_404(db, invitation_id)
+    _require_editorial_access(db, manuscript=invitation.manuscript, user=current_user)
+
+    if (
+        invitation.status == ReviewInvitationStatus.COMPLETED.value
+        or invitation.review is not None
+    ):
+        raise ConflictError(
+            "Cannot cancel a review invitation after a review has already been submitted.",
+            code="invitation_not_cancellable",
+            details={"invitation_id": invitation_id, "status": invitation.status},
+        )
+
+    if invitation.status not in (
+        ReviewInvitationStatus.PENDING.value,
+        ReviewInvitationStatus.ACCEPTED.value,
+    ):
+        raise ConflictError(
+            f"Review invitation cannot be cancelled while in '{invitation.status}' status.",
+            code="invitation_not_cancellable",
+            details={"invitation_id": invitation_id, "status": invitation.status},
+        )
+
+    invitation.status = ReviewInvitationStatus.CANCELLED.value
     db.add(invitation)
     db.commit()
 

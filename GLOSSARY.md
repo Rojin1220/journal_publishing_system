@@ -33,14 +33,14 @@ An append-only audit trail recording every validated workflow state transition (
 A 1-based integer counter (`current_review_round`) representing a distinct cycle of external peer review on a `Manuscript`. Initial advancement into `under_review` sets round `1`; each subsequent author revision resubmission (`revision_requested -> under_review`) increments the round (`2`, `3`, ...).
 
 ### ReviewInvitation
-An invitation issued by an assigned Handling Editor, Chief Editor, or System Admin asking a user with the `reviewer` role in that journal to evaluate a `Manuscript` for a specific `ReviewRound` by a `due_at` deadline. Lifecycle states: `pending`, `accepted`, `declined`, `completed`, `expired`.
+An invitation issued by an assigned Handling Editor, Chief Editor, or System Admin asking a user with the `reviewer` role in that journal to evaluate a `Manuscript` for a specific `ReviewRound` by a `due_at` deadline. Lifecycle states: `pending`, `accepted`, `declined`, `completed`, `cancelled`, `expired`.
 
 ### Review
 A structured peer-review evaluation submitted once per accepted `ReviewInvitation`. Captures four 1–5 numeric criteria scores (`originality_score`, `methodology_score`, `clarity_score`, `significance_score`), an overall `recommendation` (`accept`, `minor_revision`, `major_revision`, `reject`), author-facing `comments_to_author`, and editor-only `confidential_comments_to_editor`.
 
 ### Double-Anonymous Review (and Anonymity Modes)
 Server-side identity-masking policy enforced on API responses based on `JournalWorkflowConfig.anonymity_mode`:
-- **`double_anonymous`:** Reviewers do not see author identities (`submitter_id`, `co_authors`, `uploaded_by_id`, `changed_by_id`, and `status_history.note` are stripped); authors do not see reviewer identities or confidential editor comments (only anonymous labels such as `"Reviewer #1"`).
+- **`double_anonymous`:** Reviewers do not see author identities (`submitter_id`, `co_authors`, `uploaded_by_id`, `changed_by_id`, and `status_history.note` are stripped, and PDF filenames are anonymized to `manuscript_{id}_v{v}.pdf`); authors do not see reviewer identities or confidential editor comments (only anonymous labels such as `"Reviewer #1"`).
 - **`single_anonymous`:** Reviewers see author identities; authors still cannot see reviewer identities or confidential editor comments.
 - **`open`:** Both reviewers and authors see each other's identities; `confidential_comments_to_editor` remains strictly restricted to editors and System Admins.
 

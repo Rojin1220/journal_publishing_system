@@ -20,6 +20,7 @@ class HealthResponse(BaseModel):
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     cfg = settings or get_settings()
+    cfg.validate_runtime_security()
 
     application = FastAPI(
         title=cfg.app_name,

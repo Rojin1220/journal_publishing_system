@@ -2,13 +2,14 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.journal import JournalMembership, JournalRole, JournalWorkflowConfig
 from app.models.manuscript import (
     Manuscript,
+    ManuscriptAuthor,
     ManuscriptStatus,
     ManuscriptStatusHistory,
 )
@@ -144,35 +145,17 @@ def transition_manuscript_status(
 
 
 def _require_chief_editor(db: Session, *, manuscript: Manuscript, user: User) -> None:
-    if not journal_service.has_journal_role(
-        db,
-        user=user,
-        journal_id=manuscript.journal_id,
-        allowed_roles=[JournalRole.CHIEF_EDITOR],
-    ):
-        raise ForbiddenError(
-            "Only a Chief Editor of this journal or a System Admin can perform this action.",
-            code="chief_editor_required",
-            details={"journal_id": manuscript.journal_id, "manuscript_id": manuscript.id},
-        )
+    if manuscript_service.has_chief_editorial_access(db, manuscript=manuscript, user=user):
+        return
+    raise ForbiddenError(
+        "Only a non-conflicted Chief Editor of this journal or a System Admin can perform this action.",
+        code="chief_editor_required",
+        details={"journal_id": manuscript.journal_id, "manuscript_id": manuscript.id},
+    )
 
 
 def _require_assigned_or_chief_editor(db: Session, *, manuscript: Manuscript, user: User) -> None:
-    if user.is_system_admin:
-        return
-    if journal_service.has_journal_role(
-        db,
-        user=user,
-        journal_id=manuscript.journal_id,
-        allowed_roles=[JournalRole.CHIEF_EDITOR],
-    ):
-        return
-    if manuscript.assigned_editor_id == user.id and journal_service.has_journal_role(
-        db,
-        user=user,
-        journal_id=manuscript.journal_id,
-        allowed_roles=[JournalRole.HANDLING_EDITOR, JournalRole.CHIEF_EDITOR],
-    ):
+    if manuscript_service.has_editorial_access(db, manuscript=manuscript, user=user):
         return
     raise ForbiddenError(
         "Only the assigned Handling Editor, journal Chief Editor, or System Admin can perform this action.",
@@ -318,6 +301,19 @@ def list_journal_manuscripts_paginated(
         Manuscript.journal_id == journal_id,
         Manuscript.status != ManuscriptStatus.DRAFT.value,
     )
+    if not current_user.is_system_admin:
+        user_email_lower = current_user.email.strip().lower()
+        co_author_conflict = select(ManuscriptAuthor.id).where(
+            ManuscriptAuthor.manuscript_id == Manuscript.id,
+            or_(
+                ManuscriptAuthor.user_id == current_user.id,
+                func.lower(ManuscriptAuthor.email) == user_email_lower,
+            ),
+        )
+        query = query.where(
+            Manuscript.submitter_id != current_user.id,
+            ~exists(co_author_conflict),
+        )
     if status_filter is not None:
         query = query.where(Manuscript.status == status_filter.value)
     if effective_assigned_editor_id is not None:
@@ -382,6 +378,16 @@ def assign_handling_editor(
             f"User {editor_id} does not hold a handling_editor or chief_editor role in journal {manuscript.journal_id}.",
             code="invalid_handling_editor",
             details={"journal_id": manuscript.journal_id, "editor_id": editor_id},
+        )
+
+    if manuscript_service.is_manuscript_author_or_coauthor(
+        manuscript=manuscript,
+        user=candidate,
+    ):
+        raise ConflictError(
+            "Cannot assign an author or co-author of this manuscript as its Handling Editor.",
+            code="editor_conflict_of_interest",
+            details={"manuscript_id": manuscript.id, "editor_id": candidate.id},
         )
 
     manuscript.assigned_editor_id = candidate.id

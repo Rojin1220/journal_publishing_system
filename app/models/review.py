@@ -33,6 +33,7 @@ class ReviewInvitationStatus(StrEnum):
     ACCEPTED = "accepted"
     DECLINED = "declined"
     COMPLETED = "completed"
+    CANCELLED = "cancelled"
     EXPIRED = "expired"
 
 

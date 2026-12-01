@@ -20,6 +20,7 @@ from app.core.errors import (
     PayloadTooLargeError,
     UnsupportedMediaTypeError,
 )
+from app.models.decision import EditorialDecision
 from app.models.journal import AnonymityMode, JournalRole
 from app.models.manuscript import (
     Manuscript,
@@ -27,7 +28,7 @@ from app.models.manuscript import (
     ManuscriptStatus,
     ManuscriptVersion,
 )
-from app.models.review import ReviewInvitation, ReviewInvitationStatus
+from app.models.review import Review, ReviewInvitation, ReviewInvitationStatus
 from app.models.user import User
 from app.schemas.manuscript import (
     ManuscriptAuthorInput,
@@ -117,17 +118,40 @@ def get_manuscript_or_404(db: Session, manuscript_id: int) -> Manuscript:
     return manuscript
 
 
-def has_editorial_access(db: Session, *, manuscript: Manuscript, user: User) -> bool:
-    """Return True if user is System Admin, journal Chief Editor, or assigned Handling Editor."""
+def is_manuscript_author_or_coauthor(*, manuscript: Manuscript, user: User) -> bool:
+    """Return True if user is the submitting author or a co-author (by user_id or email)."""
+    if manuscript.submitter_id == user.id:
+        return True
+    user_email_lower = user.email.strip().lower()
+    for co_author in manuscript.co_authors:
+        if (
+            co_author.user_id == user.id
+            or co_author.email.strip().lower() == user_email_lower
+        ):
+            return True
+    return False
+
+
+def has_chief_editorial_access(db: Session, *, manuscript: Manuscript, user: User) -> bool:
+    """Return True if user is System Admin or a non-conflicted Chief Editor of this journal."""
     if user.is_system_admin:
         return True
-    if journal_service.has_journal_role(
+    if is_manuscript_author_or_coauthor(manuscript=manuscript, user=user):
+        return False
+    return journal_service.has_journal_role(
         db,
         user=user,
         journal_id=manuscript.journal_id,
         allowed_roles=[JournalRole.CHIEF_EDITOR],
-    ):
+    )
+
+
+def has_editorial_access(db: Session, *, manuscript: Manuscript, user: User) -> bool:
+    """Return True if user is System Admin, or non-conflicted Chief Editor / assigned Handling Editor."""
+    if has_chief_editorial_access(db, manuscript=manuscript, user=user):
         return True
+    if is_manuscript_author_or_coauthor(manuscript=manuscript, user=user):
+        return False
     return manuscript.assigned_editor_id == user.id and journal_service.has_journal_role(
         db,
         user=user,
@@ -151,6 +175,61 @@ def is_accepted_reviewer(db: Session, *, manuscript_id: int, user_id: int) -> bo
         )
     )
     return invitation_id is not None
+
+
+def _get_reviewer_max_allowed_version(
+    db: Session,
+    *,
+    manuscript: Manuscript,
+    user: User,
+) -> int | None:
+    """Return the highest version_number a reviewer may access, or None for unrestricted viewers.
+
+    Editors and the submitting author can access all versions (returns None). A reviewer
+    whose highest accepted/completed invitation covers an earlier round is capped at the
+    last manuscript version evaluated in that round so later-round revisions stay hidden.
+    """
+    if has_editorial_access(db, manuscript=manuscript, user=user):
+        return None
+    if manuscript.submitter_id == user.id:
+        return None
+
+    max_invited_round = db.scalar(
+        select(func.max(ReviewInvitation.review_round)).where(
+            ReviewInvitation.manuscript_id == manuscript.id,
+            ReviewInvitation.reviewer_id == user.id,
+            ReviewInvitation.status.in_(
+                [
+                    ReviewInvitationStatus.ACCEPTED.value,
+                    ReviewInvitationStatus.COMPLETED.value,
+                ]
+            ),
+        )
+    )
+    if max_invited_round is None:
+        return 0
+
+    round_decision_version = db.scalar(
+        select(EditorialDecision.manuscript_version_number).where(
+            EditorialDecision.manuscript_id == manuscript.id,
+            EditorialDecision.review_round == max_invited_round,
+        )
+    )
+    if round_decision_version is not None:
+        return int(round_decision_version)
+
+    if max_invited_round >= manuscript.current_review_round:
+        return None
+
+    fallback_version = db.scalar(
+        select(func.max(ManuscriptVersion.version_number))
+        .join(Review, Review.manuscript_version_id == ManuscriptVersion.id)
+        .where(
+            Review.manuscript_id == manuscript.id,
+            Review.review_round <= max_invited_round,
+        )
+    )
+    return int(fallback_version) if fallback_version is not None else 0
 
 
 def should_mask_author_identity(db: Session, *, manuscript: Manuscript, user: User) -> bool:
@@ -185,6 +264,11 @@ def project_manuscript_for_user(
     return response
 
 
+def _masked_version_filename(manuscript_id: int, version_number: int) -> str:
+    """Return a neutral anonymized PDF filename for double-anonymous reviewer views."""
+    return f"manuscript_{manuscript_id}_v{version_number}.pdf"
+
+
 def project_versions_for_user(
     db: Session,
     *,
@@ -192,10 +276,21 @@ def project_versions_for_user(
     versions: list[ManuscriptVersion],
     current_user: User,
 ) -> list[ManuscriptVersionResponse]:
-    """Return anonymity-aware version metadata (stripping uploader ID in double-anonymous mode)."""
+    """Return anonymity-aware version metadata (stripping uploader ID and filename in double-anonymous mode)."""
     responses = [ManuscriptVersionResponse.model_validate(v) for v in versions]
     if should_mask_author_identity(db, manuscript=manuscript, user=current_user):
-        return [item.model_copy(update={"uploaded_by_id": None}) for item in responses]
+        return [
+            item.model_copy(
+                update={
+                    "uploaded_by_id": None,
+                    "original_filename": _masked_version_filename(
+                        manuscript.id,
+                        item.version_number,
+                    ),
+                }
+            )
+            for item in responses
+        ]
     return responses
 
 
@@ -355,23 +450,34 @@ def get_manuscript_response_for_user(
     return project_manuscript_for_user(db, manuscript=manuscript, current_user=current_user)
 
 
+def _list_allowed_versions(
+    db: Session,
+    *,
+    manuscript: Manuscript,
+    current_user: User,
+) -> list[ManuscriptVersion]:
+    """Return ordered versions for an already-authorized viewer, round-scoped for reviewers."""
+    max_allowed_version = _get_reviewer_max_allowed_version(
+        db,
+        manuscript=manuscript,
+        user=current_user,
+    )
+    query = select(ManuscriptVersion).where(ManuscriptVersion.manuscript_id == manuscript.id)
+    if max_allowed_version is not None:
+        query = query.where(ManuscriptVersion.version_number <= max_allowed_version)
+    return list(db.scalars(query.order_by(ManuscriptVersion.version_number.asc())).all())
+
+
 def list_manuscript_versions_for_user(
     db: Session,
     *,
     manuscript_id: int,
     current_user: User,
 ) -> list[ManuscriptVersion]:
-    """Return ordered version history for a manuscript if authorized."""
+    """Return ordered version history for a manuscript, round-scoped for reviewers."""
     manuscript = get_manuscript_or_404(db, manuscript_id)
     _require_manuscript_access(db, manuscript=manuscript, user=current_user)
-
-    return list(
-        db.scalars(
-            select(ManuscriptVersion)
-            .where(ManuscriptVersion.manuscript_id == manuscript.id)
-            .order_by(ManuscriptVersion.version_number.asc())
-        ).all()
-    )
+    return _list_allowed_versions(db, manuscript=manuscript, current_user=current_user)
 
 
 def list_manuscript_version_responses_for_user(
@@ -380,16 +486,10 @@ def list_manuscript_version_responses_for_user(
     manuscript_id: int,
     current_user: User,
 ) -> list[ManuscriptVersionResponse]:
-    """Return anonymity-enforced version history for an authorized viewer."""
+    """Return anonymity-enforced, round-scoped version history for an authorized viewer."""
     manuscript = get_manuscript_or_404(db, manuscript_id)
     _require_manuscript_access(db, manuscript=manuscript, user=current_user)
-    versions = list(
-        db.scalars(
-            select(ManuscriptVersion)
-            .where(ManuscriptVersion.manuscript_id == manuscript.id)
-            .order_by(ManuscriptVersion.version_number.asc())
-        ).all()
-    )
+    versions = _list_allowed_versions(db, manuscript=manuscript, current_user=current_user)
     return project_versions_for_user(
         db,
         manuscript=manuscript,
@@ -499,10 +599,22 @@ def download_manuscript_version_for_user(
     version_number: int,
     current_user: User,
     storage: StorageAdapter,
-) -> tuple[ManuscriptVersion, bytes]:
-    """Authorize and read a specific manuscript PDF version from storage."""
+) -> tuple[ManuscriptVersion, bytes, str]:
+    """Authorize and read a specific manuscript PDF version from storage with anonymity-aware filename."""
     manuscript = get_manuscript_or_404(db, manuscript_id)
     _require_manuscript_access(db, manuscript=manuscript, user=current_user)
+
+    max_allowed_version = _get_reviewer_max_allowed_version(
+        db,
+        manuscript=manuscript,
+        user=current_user,
+    )
+    if max_allowed_version is not None and version_number > max_allowed_version:
+        raise ForbiddenError(
+            "You do not have permission to access manuscript versions from later review rounds.",
+            code="manuscript_version_access_forbidden",
+            details={"manuscript_id": manuscript.id, "version_number": version_number},
+        )
 
     version = db.scalar(
         select(ManuscriptVersion).where(
@@ -526,4 +638,9 @@ def download_manuscript_version_for_user(
             details={"manuscript_id": manuscript_id, "version_number": version_number},
         ) from exc
 
-    return version, pdf_bytes
+    if should_mask_author_identity(db, manuscript=manuscript, user=current_user):
+        download_filename = _masked_version_filename(manuscript.id, version.version_number)
+    else:
+        download_filename = version.original_filename.replace('"', "")
+
+    return version, pdf_bytes, download_filename

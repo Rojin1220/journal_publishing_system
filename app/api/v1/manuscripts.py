@@ -185,19 +185,18 @@ def download_manuscript_version(
     storage: StorageAdapter = Depends(get_storage_adapter),
 ) -> Response:
     """Stream a manuscript version PDF to authorized stakeholders only."""
-    version, pdf_bytes = manuscript_service.download_manuscript_version_for_user(
+    version, pdf_bytes, download_filename = manuscript_service.download_manuscript_version_for_user(
         db,
         manuscript_id=manuscript_id,
         version_number=version_number,
         current_user=current_user,
         storage=storage,
     )
-    safe_download_name = version.original_filename.replace('"', "")
     return Response(
         content=pdf_bytes,
         media_type=version.content_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_download_name}"',
+            "Content-Disposition": f'attachment; filename="{download_filename}"',
         },
     )
 

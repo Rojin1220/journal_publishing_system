@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import BadRequestError, ConflictError, ForbiddenError
 from app.models.decision import EditorialDecision, EditorialDecisionType
-from app.models.journal import JournalRole, JournalWorkflowConfig
+from app.models.journal import JournalWorkflowConfig
 from app.models.manuscript import Manuscript, ManuscriptStatus
 from app.models.review import Review
 from app.models.user import User
@@ -23,13 +23,10 @@ _DECISION_TARGET_STATUS: dict[EditorialDecisionType, ManuscriptStatus] = {
 
 
 def _is_chief_editor_or_admin(db: Session, *, manuscript: Manuscript, user: User) -> bool:
-    if user.is_system_admin:
-        return True
-    return journal_service.has_journal_role(
+    return manuscript_service.has_chief_editorial_access(
         db,
+        manuscript=manuscript,
         user=user,
-        journal_id=manuscript.journal_id,
-        allowed_roles=[JournalRole.CHIEF_EDITOR],
     )
 
 

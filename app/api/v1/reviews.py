@@ -190,6 +190,24 @@ def decline_review_invitation(
 
 
 @router.post(
+    "/review-invitations/{invitation_id}/cancel",
+    response_model=ReviewInvitationResponse,
+    summary="Cancel a pending or unreviewed accepted review invitation",
+)
+def cancel_review_invitation(
+    invitation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ReviewInvitationResponse:
+    """Cancel an open review invitation (assigned Handling Editor, Chief Editor, or System Admin)."""
+    return review_service.cancel_invitation(
+        db,
+        invitation_id=invitation_id,
+        current_user=current_user,
+    )
+
+
+@router.post(
     "/review-invitations/{invitation_id}/review",
     response_model=ReviewResponse,
     status_code=status.HTTP_201_CREATED,

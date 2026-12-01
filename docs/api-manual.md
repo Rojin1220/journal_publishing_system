@@ -50,9 +50,9 @@ Every `4xx` and `5xx` response returns the same JSON envelope:
 | --- | --- | --- |
 | `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required` | Business precondition failed on input |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token` | Missing, expired, or invalid JWT |
-| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden` | Authenticated user lacks required role or ownership |
+| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden`, `manuscript_version_access_forbidden` | Authenticated user lacks required role, ownership, or round-scoped access (or is recused due to Self-COI) |
 | `404` | `not_found`, `manuscript_not_found`, `journal_not_found` | Resource does not exist |
-| `409` | `conflict`, `invalid_status_transition`, `reviewer_conflict_of_interest`, `duplicate_review_invitation`, `quality_gate_not_met` | State conflict, duplicate, COI, or quality gate failure |
+| `409` | `conflict`, `invalid_status_transition`, `editor_conflict_of_interest`, `reviewer_conflict_of_interest`, `duplicate_review_invitation`, `invitation_not_cancellable`, `quality_gate_not_met` | State conflict, duplicate, COI, or quality gate failure |
 | `413` | `file_too_large` | Uploaded PDF exceeds `MAX_UPLOAD_SIZE_BYTES` (20 MB) |
 | `415` | `invalid_file_type` | Uploaded file is not `application/pdf` |
 | `422` | `validation_error` | Pydantic request schema validation failed |
@@ -85,7 +85,9 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
   - Only the submitting author may upload, and only while status is `draft` or `revision_requested`.
 - **Download a version PDF:** `GET /api/v1/manuscripts/{manuscript_id}/versions/{version_number}/download`
   - Returns raw `application/pdf` bytes with `Content-Disposition: attachment; filename="..."`.
-  - Accessible to: Submitting Author, assigned Handling Editor, journal Chief Editor, System Admin, and Reviewers with an `accepted` or `completed` invitation (`pending`, `declined`, and uninvited users receive `403 Forbidden`).
+  - When author identity is masked (`double_anonymous` reviewer view), `Content-Disposition` (and `GET /versions`) emits a neutral filename `manuscript_{manuscript_id}_v{version_number}.pdf` instead of the author's uploaded filename.
+  - Accessible to: Submitting Author, non-conflicted assigned Handling Editor, non-conflicted journal Chief Editor, System Admin, and Reviewers with an `accepted` or `completed` invitation (`pending`, `declined`, `cancelled`, and uninvited users receive `403 Forbidden`).
+  - **Round-scoped reviewer access:** Reviewers can only view (`GET /versions`) and download versions up to the latest review round for which they hold an `accepted` or `completed` invitation; requesting a version uploaded for a later round returns `403 Forbidden` (`code: "manuscript_version_access_forbidden"`).
 
 ---
 
@@ -106,6 +108,7 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 | `POST /manuscripts/{id}/assign-editor` | No | No | No | No | Yes | Yes |
 | `POST /desk-review`, `POST /desk-reject`, `POST /advance-to-review` | No | No | No | Yes | Yes | Yes |
 | `POST/GET /manuscripts/{id}/invitations` | No | No | No | Yes | Yes | Yes |
+| `POST /review-invitations/{id}/cancel` | No | No | No | Yes | Yes | Yes |
 | `GET /review-invitations`, `POST /accept`, `POST /decline`, `POST /review` | No | No | Invited reviewer only | No | No | No |
 | `GET /manuscripts/{id}/reviews` | No | Masked (decided rounds only) | Own review only | Full unmasked | Full unmasked | Full unmasked |
 | `POST /manuscripts/{id}/decisions` | No | No | No | Yes (no override) | Yes (+ override) | Yes (+ override) |
@@ -117,6 +120,13 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 - **`GET /api/v1/users/search?q=<query>&page=1&page_size=20`**: Restricted to System Admins and users holding `chief_editor` in at least one active journal (`403 chief_editor_or_admin_required` otherwise). Requires `q` to contain at least 2 non-whitespace characters (`400 invalid_search_query` or `422 validation_error` otherwise), searches active users (`User.is_active == True`) by case-insensitive literal substring across `full_name` and `email`, and returns a `PaginatedResponse` of minimal user objects (`id`, `full_name`, `email`, `affiliation`).
 - **`GET /api/v1/admin/journals?is_active=true|false&page=1&page_size=20`**: Restricted to System Admins (`403 admin_required` otherwise). Returns a `PaginatedResponse[JournalResponse]` with an optional `is_active` boolean filter (omitting `is_active` returns both active and inactive journals). Public `GET /api/v1/journals` continues returning only active journals.
 - **`GET /api/v1/journals/{journal_id}/members`**: Readable by `handling_editor` in the same journal in addition to `chief_editor` and System Admin, preserving pagination and `?role=` filtering. `POST` and `DELETE` remain restricted to `chief_editor` and System Admin; `POST` rejects deactivated target users with `400 Bad Request` (`code: "user_inactive"`).
+
+### Security, Self-COI Recusal & Workflow Hardening (07b)
+
+- **Editorial Self-COI Recusal:** Any non-System-Admin user (including a journal `chief_editor` or `handling_editor`) who is the manuscript's submitter (`submitter_id == user.id`) or listed in `co_authors` (by `user_id` or case-insensitive `email`) is strictly recused from all editorial actions on that manuscript (`403 Forbidden` on editor assignment, desk review transitions, inviting/cancelling reviewers, inspecting invitations, viewing unmasked reviews/confidential notes, or issuing decisions/overrides; conflicted manuscripts are also excluded from their `GET /journals/{journal_id}/manuscripts` editorial queue). If they are the submitter, they retain standard author permissions only.
+- **Assignment & Invitation COI Guards:** `POST /api/v1/manuscripts/{manuscript_id}/assign-editor` rejects assigning a manuscript's author or co-author with `409 Conflict` (`code: "editor_conflict_of_interest"`). `POST /api/v1/manuscripts/{manuscript_id}/invitations` additionally rejects inviting the calling editor (`reviewer_id == current_user.id`) or the manuscript's assigned Handling Editor (`reviewer_id == assigned_editor_id`) with `409 Conflict` (`code: "reviewer_conflict_of_interest"`).
+- **Cancel Review Invitation (`POST /api/v1/review-invitations/{invitation_id}/cancel`):** Available to users with editorial access to the manuscript (respecting Self-COI recusal). Permitted only when the invitation is `pending`, or `accepted` with no submitted review (`completed`, `declined`, `cancelled`, and `expired` return `409 Conflict`, `code: "invitation_not_cancellable"`). Transitions status to `cancelled`, preserves the audit record, immediately revokes manuscript/PDF access for that invitation, and allows re-inviting the reviewer in the same round.
+- **Production JWT Secret Guard:** Application startup fails fast with a configuration `ValueError` if `ENVIRONMENT=production` and `JWT_SECRET_KEY` is empty or still set to the default development key.
 
 ---
 
@@ -131,6 +141,7 @@ Frontend components must expect masked fields to be `null` (or `[]`) depending o
 | `submitter_id` | `null` | Author user ID | Author user ID |
 | `co_authors` | `[]` | Full co-author list | Full co-author list |
 | `versions[*].uploaded_by_id` | `null` | Uploader user ID | Uploader user ID |
+| `versions[*].original_filename` & `/download` filename | `manuscript_{id}_v{v}.pdf` | Original filename | Original filename |
 | `status_history[*].changed_by_id` | `null` | Actor user ID | Actor user ID |
 | `status_history[*].note` | `null` | Transition note | Transition note |
 
