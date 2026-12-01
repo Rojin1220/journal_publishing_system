@@ -40,7 +40,7 @@ A structured peer-review evaluation submitted once per accepted `ReviewInvitatio
 
 ### Double-Anonymous Review (and Anonymity Modes)
 Server-side identity-masking policy enforced on API responses based on `JournalWorkflowConfig.anonymity_mode`:
-- **`double_anonymous`:** Reviewers do not see author identities (`submitter_id`, `co_authors`, `uploaded_by_id`, `changed_by_id` are stripped); authors do not see reviewer identities or confidential editor comments (only anonymous labels such as `"Reviewer #1"`).
+- **`double_anonymous`:** Reviewers do not see author identities (`submitter_id`, `co_authors`, `uploaded_by_id`, `changed_by_id`, and `status_history.note` are stripped); authors do not see reviewer identities or confidential editor comments (only anonymous labels such as `"Reviewer #1"`).
 - **`single_anonymous`:** Reviewers see author identities; authors still cannot see reviewer identities or confidential editor comments.
 - **`open`:** Both reviewers and authors see each other's identities; `confidential_comments_to_editor` remains strictly restricted to editors and System Admins.
 

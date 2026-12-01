@@ -61,6 +61,21 @@ def require_system_admin(current_user: User = Depends(get_current_user)) -> User
     return current_user
 
 
+def require_chief_editor_or_admin(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Ensure the authenticated user is a System Admin or Chief Editor of at least one active journal."""
+    if current_user.is_system_admin:
+        return current_user
+    if journal_service.is_chief_editor_of_any_active_journal(db, user=current_user):
+        return current_user
+    raise ForbiddenError(
+        "Chief Editor privileges in an active journal or System Administrator privileges are required.",
+        code="chief_editor_or_admin_required",
+    )
+
+
 def require_journal_roles(*allowed_roles: JournalRole) -> Callable[..., User]:
     """Dependency factory enforcing per-journal RBAC (System Admins are always permitted)."""
 

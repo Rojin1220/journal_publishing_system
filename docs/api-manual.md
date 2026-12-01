@@ -48,9 +48,9 @@ Every `4xx` and `5xx` response returns the same JSON envelope:
 
 | HTTP Status | Typical `code` | Meaning |
 | --- | --- | --- |
-| `400` | `bad_request`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required` | Business precondition failed on input |
+| `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required` | Business precondition failed on input |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token` | Missing, expired, or invalid JWT |
-| `403` | `forbidden`, `journal_role_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden` | Authenticated user lacks required role or ownership |
+| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden` | Authenticated user lacks required role or ownership |
 | `404` | `not_found`, `manuscript_not_found`, `journal_not_found` | Resource does not exist |
 | `409` | `conflict`, `invalid_status_transition`, `reviewer_conflict_of_interest`, `duplicate_review_invitation`, `quality_gate_not_met` | State conflict, duplicate, COI, or quality gate failure |
 | `413` | `file_too_large` | Uploaded PDF exceeds `MAX_UPLOAD_SIZE_BYTES` (20 MB) |
@@ -94,9 +94,12 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 | Endpoint Group | Public | Author (Owner) | Reviewer (Accepted) | Handling Editor (Assigned) | Chief Editor (Journal) | System Admin |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | `GET /journals`, `GET /journals/{id}` | Yes | Yes | Yes | Yes | Yes | Yes |
-| `POST/PATCH /journals`, `GET/PATCH /admin/users` | No | No | No | No | No | Yes |
+| `GET /users/me`, `PATCH /users/me`, `GET /users/me/journal-roles` | No | Yes (own) | Yes (own) | Yes (own) | Yes (own) | Yes (own) |
+| `GET /users/search?q=...` | No | No | No | No | Yes (active journal) | Yes |
+| `POST/PATCH /journals`, `GET /admin/journals`, `GET/PATCH /admin/users` | No | No | No | No | No | Yes |
 | `GET/PATCH /journals/{id}/workflow-config` | No | No | No | No | Yes | Yes |
-| `GET/POST/DELETE /journals/{id}/members` | No | No | No | No | Yes | Yes |
+| `GET /journals/{id}/members` | No | No | No | Yes (same journal) | Yes | Yes |
+| `POST/DELETE /journals/{id}/members` | No | No | No | No | Yes | Yes |
 | `GET /journals/{id}/manuscripts` | No | No | No | Yes (assigned only) | Yes | Yes |
 | `POST /manuscripts`, `PATCH /manuscripts/{id}`, `POST /submit`, `POST /withdraw`, `POST /resubmit` | No | Yes | No | No | No | No |
 | `GET /manuscripts/{id}`, `GET /versions`, `GET /versions/{v}/download` | No | Yes | Yes (masked if DA) | Yes | Yes | Yes |
@@ -107,6 +110,13 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 | `GET /manuscripts/{id}/reviews` | No | Masked (decided rounds only) | Own review only | Full unmasked | Full unmasked | Full unmasked |
 | `POST /manuscripts/{id}/decisions` | No | No | No | Yes (no override) | Yes (+ override) | Yes (+ override) |
 | `GET /manuscripts/{id}/decisions` | No | Yes | No | Yes | Yes | Yes |
+
+### Additional Integration Contracts (Sprint 2 P0)
+
+- **`GET /api/v1/users/me/journal-roles`**: Returns a flat JSON array `[{journal_id, journal_slug, journal_title, role}]` sorted by `journal_id` ascending then `role` ascending, scoped strictly to active journals (`Journal.is_active == True`). For a System Admin, returns only actual `journal_memberships` rows without synthesizing implicit roles.
+- **`GET /api/v1/users/search?q=<query>&page=1&page_size=20`**: Restricted to System Admins and users holding `chief_editor` in at least one active journal (`403 chief_editor_or_admin_required` otherwise). Requires `q` to contain at least 2 non-whitespace characters (`400 invalid_search_query` or `422 validation_error` otherwise), searches active users (`User.is_active == True`) by case-insensitive literal substring across `full_name` and `email`, and returns a `PaginatedResponse` of minimal user objects (`id`, `full_name`, `email`, `affiliation`).
+- **`GET /api/v1/admin/journals?is_active=true|false&page=1&page_size=20`**: Restricted to System Admins (`403 admin_required` otherwise). Returns a `PaginatedResponse[JournalResponse]` with an optional `is_active` boolean filter (omitting `is_active` returns both active and inactive journals). Public `GET /api/v1/journals` continues returning only active journals.
+- **`GET /api/v1/journals/{journal_id}/members`**: Readable by `handling_editor` in the same journal in addition to `chief_editor` and System Admin, preserving pagination and `?role=` filtering. `POST` and `DELETE` remain restricted to `chief_editor` and System Admin; `POST` rejects deactivated target users with `400 Bad Request` (`code: "user_inactive"`).
 
 ---
 
@@ -122,6 +132,7 @@ Frontend components must expect masked fields to be `null` (or `[]`) depending o
 | `co_authors` | `[]` | Full co-author list | Full co-author list |
 | `versions[*].uploaded_by_id` | `null` | Uploader user ID | Uploader user ID |
 | `status_history[*].changed_by_id` | `null` | Actor user ID | Actor user ID |
+| `status_history[*].note` | `null` | Transition note | Transition note |
 
 ### Review Payload (`GET /api/v1/manuscripts/{id}/reviews`) viewed by the Submitting Author
 

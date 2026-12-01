@@ -18,8 +18,8 @@ flowchart TD
     Adapters --> FS["Local Filesystem Storage (./storage)"]
 ```
 
-- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal RBAC dependencies, and structured JSON error envelopes. Never contains raw business rules.
-- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), role- and anonymity-aware DTO projection (`manuscript_service.py`, `review_service.py`), conflict-of-interest checks, and acceptance quality gates (`decision_service.py`).
+- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal and cross-journal RBAC dependencies (`get_current_user`, `require_system_admin`, `require_chief_editor_or_admin`, `require_journal_roles`), and structured JSON error envelopes. Never contains raw business rules.
+- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), active-user guards and minimal-projection directory search (`user_service.py`, `journal_service.py`), role- and anonymity-aware DTO projection (`manuscript_service.py`, `review_service.py`, `workflow_service.py`), conflict-of-interest checks, and acceptance quality gates (`decision_service.py`).
 - **Data / ORM Layer (`app/models/`, `alembic/versions/`):** Declarative SQLAlchemy 2.0 models with explicit foreign keys, unique constraints, check constraints, and portable Alembic migrations.
 - **Adapter Layer (`app/adapters/`):** Abstract interfaces with zero-cost local defaults (`LocalFilesystemStorageAdapter`, plus upcoming `EmailAdapter`, `PlagiarismProvider`, and `OrcidClient`) cleanly overridable in `pytest` via FastAPI dependency overrides.
 
@@ -245,6 +245,10 @@ sequenceDiagram
     Reviewer->>API: GET /manuscripts/{id}
     API->>DB: Load manuscript + workflow_config (double_anonymous)
     API-->>Reviewer: 200 ManuscriptResponse (submitter_id=null, co_authors=[])
+
+    Reviewer->>API: GET /manuscripts/{id}/status-history
+    API->>DB: Load status history + workflow_config (double_anonymous)
+    API-->>Reviewer: 200 [ManuscriptStatusHistoryResponse(changed_by_id=null, note=null)]
 
     Reviewer->>API: POST /review-invitations/{inv_id}/review (scores, comments_to_author, confidential_comments_to_editor)
     API->>DB: Persist Review & mark invitation completed

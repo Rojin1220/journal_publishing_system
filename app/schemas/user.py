@@ -4,6 +4,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.models.journal import JournalRole
+
 
 class UserProfileResponse(BaseModel):
     """Public/authenticated representation of a user profile (excludes password hash)."""
@@ -56,3 +58,23 @@ class AdminUserStatusUpdateRequest(BaseModel):
     """Payload for System Admin account activation/deactivation."""
 
     is_active: bool
+
+
+class UserJournalRoleResponse(BaseModel):
+    """Flat representation of an authenticated user's role in an active journal."""
+
+    journal_id: int
+    journal_slug: str
+    journal_title: str
+    role: JournalRole
+
+
+class UserSearchItemResponse(BaseModel):
+    """Minimal safe user fields returned by active-user search."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    full_name: str
+    email: EmailStr
+    affiliation: str | None

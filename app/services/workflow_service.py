@@ -280,7 +280,10 @@ def list_status_history_responses_for_user(
         manuscript=manuscript,
         user=current_user,
     ):
-        return [item.model_copy(update={"changed_by_id": None}) for item in responses]
+        return [
+            item.model_copy(update={"changed_by_id": None, "note": None})
+            for item in responses
+        ]
     return responses
 
 

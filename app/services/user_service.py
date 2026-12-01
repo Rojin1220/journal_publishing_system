@@ -121,3 +121,45 @@ def set_user_active_status(
     db.commit()
     db.refresh(user)
     return user
+
+
+def _escape_like_pattern(value: str) -> str:
+    """Escape SQL LIKE wildcard characters so user input is matched literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_active_users_paginated(
+    db: Session,
+    *,
+    query_text: str,
+    page: int,
+    page_size: int,
+) -> tuple[list[User], int]:
+    """Search active users by case-insensitive substring across full_name and email."""
+    cleaned = query_text.strip()
+    if len(cleaned) < 2:
+        raise BadRequestError(
+            "Search query 'q' must contain at least 2 non-whitespace characters.",
+            code="invalid_search_query",
+            details={"min_length": 2},
+        )
+
+    escaped = _escape_like_pattern(cleaned.lower())
+    pattern = f"%{escaped}%"
+    query = select(User).where(
+        User.is_active.is_(True),
+        or_(
+            func.lower(User.full_name).like(pattern, escape="\\"),
+            func.lower(User.email).like(pattern, escape="\\"),
+        ),
+    )
+
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    items = list(
+        db.scalars(
+            query.order_by(User.id.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    )
+    return items, int(total)

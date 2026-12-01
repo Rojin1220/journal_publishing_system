@@ -39,10 +39,11 @@ def list_journals(
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[JournalResponse]:
     """Return a paginated directory of active scholarly journals and their policies."""
-    items, total = journal_service.list_active_journals_paginated(
+    items, total = journal_service.list_journals_paginated(
         db,
         page=page,
         page_size=page_size,
+        is_active=True,
         search=search,
     )
     return PaginatedResponse[JournalResponse](
@@ -133,7 +134,7 @@ def update_workflow_config(
 @router.get(
     "/{journal_id}/members",
     response_model=PaginatedResponse[JournalMemberResponse],
-    summary="List journal members (Chief Editor or System Admin)",
+    summary="List journal members (Chief Editor, Handling Editor, or System Admin)",
 )
 def list_journal_members(
     journal_id: int,
@@ -143,7 +144,9 @@ def list_journal_members(
         default=None,
         description="Optional filter by per-journal role.",
     ),
-    _actor: User = Depends(require_journal_roles(JournalRole.CHIEF_EDITOR)),
+    _actor: User = Depends(
+        require_journal_roles(JournalRole.CHIEF_EDITOR, JournalRole.HANDLING_EDITOR)
+    ),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[JournalMemberResponse]:
     """List role assignments for a specific journal, optionally filtered by role."""
