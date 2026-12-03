@@ -3,7 +3,8 @@
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.adapters.email import EmailAdapter
+from app.api.deps import get_current_user, get_email_adapter
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.decision import (
@@ -27,6 +28,7 @@ def issue_editorial_decision(
     payload: EditorialDecisionCreateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> EditorialDecisionResponse:
     """Record accept, minor_revision, major_revision, or reject with quality-gate enforcement."""
     decision = decision_service.issue_editorial_decision(
@@ -34,6 +36,7 @@ def issue_editorial_decision(
         manuscript_id=manuscript_id,
         payload=payload,
         current_user=current_user,
+        email_adapter=email_adapter,
     )
     return EditorialDecisionResponse.model_validate(decision)
 
@@ -67,6 +70,7 @@ def resubmit_revised_manuscript(
     payload: WorkflowNoteRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ManuscriptResponse:
     """Transition a revision_requested manuscript with a newly uploaded PDF back to under_review."""
     manuscript = decision_service.resubmit_revised_manuscript(
@@ -74,5 +78,6 @@ def resubmit_revised_manuscript(
         manuscript_id=manuscript_id,
         current_user=current_user,
         note=payload.note if payload else None,
+        email_adapter=email_adapter,
     )
     return ManuscriptResponse.model_validate(manuscript)

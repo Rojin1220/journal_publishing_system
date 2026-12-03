@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     storage_dir: str = "./storage"
     max_upload_size_bytes: int = 20 * 1024 * 1024
 
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from_email: str = "noreply@journal-platform.org"
+    smtp_use_tls: bool = True
+    smtp_timeout_seconds: float = 10.0
+
     def validate_runtime_security(self) -> None:
         """Fail fast if production starts with an empty or default development JWT secret."""
         if self.environment.strip().lower() != "production":

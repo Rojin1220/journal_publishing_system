@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.adapters.email import EmailAdapter
 from app.core.errors import BadRequestError, ConflictError, ForbiddenError
 from app.models.decision import EditorialDecision, EditorialDecisionType
 from app.models.journal import JournalWorkflowConfig
@@ -12,7 +13,12 @@ from app.models.manuscript import Manuscript, ManuscriptStatus
 from app.models.review import Review
 from app.models.user import User
 from app.schemas.decision import EditorialDecisionCreateRequest
-from app.services import journal_service, manuscript_service, workflow_service
+from app.services import (
+    journal_service,
+    manuscript_service,
+    notification_service,
+    workflow_service,
+)
 
 _DECISION_TARGET_STATUS: dict[EditorialDecisionType, ManuscriptStatus] = {
     EditorialDecisionType.ACCEPT: ManuscriptStatus.ACCEPTED,
@@ -86,6 +92,7 @@ def issue_editorial_decision(
     manuscript_id: int,
     payload: EditorialDecisionCreateRequest,
     current_user: User,
+    email_adapter: EmailAdapter | None = None,
 ) -> EditorialDecision:
     """Issue a formal editorial decision, enforcing accept quality gates and Chief Editor overrides."""
     manuscript = manuscript_service.get_manuscript_or_404(db, manuscript_id)
@@ -178,6 +185,12 @@ def issue_editorial_decision(
     db.add(decision_record)
     db.commit()
     db.refresh(decision_record)
+    notification_service.notify_decision_issued(
+        db,
+        manuscript=manuscript,
+        decision=decision_record,
+        email_adapter=email_adapter,
+    )
     return decision_record
 
 
@@ -218,6 +231,7 @@ def resubmit_revised_manuscript(
     manuscript_id: int,
     current_user: User,
     note: str | None = None,
+    email_adapter: EmailAdapter | None = None,
 ) -> Manuscript:
     """Resubmit a revised manuscript after uploading a newer PDF version, starting the next review round."""
     manuscript = manuscript_service.get_manuscript_or_404(db, manuscript_id)
@@ -267,4 +281,10 @@ def resubmit_revised_manuscript(
         note=note or f"Author resubmitted revised version v{manuscript.current_version_number}.",
     )
     db.commit()
-    return manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    refreshed = manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    notification_service.notify_revision_submitted(
+        db,
+        manuscript=refreshed,
+        email_adapter=email_adapter,
+    )
+    return refreshed

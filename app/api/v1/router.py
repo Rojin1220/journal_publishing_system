@@ -3,12 +3,14 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    admin_email_logs,
     admin_journals,
     admin_users,
     auth,
     decisions,
     journals,
     manuscripts,
+    notifications,
     reviews,
     users,
 )
@@ -18,7 +20,9 @@ api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(admin_users.router)
 api_router.include_router(admin_journals.router)
+api_router.include_router(admin_email_logs.router)
 api_router.include_router(journals.router)
 api_router.include_router(manuscripts.router)
 api_router.include_router(reviews.router)
 api_router.include_router(decisions.router)
+api_router.include_router(notifications.router)

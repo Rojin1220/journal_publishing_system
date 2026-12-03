@@ -48,10 +48,10 @@ Every `4xx` and `5xx` response returns the same JSON envelope:
 
 | HTTP Status | Typical `code` | Meaning |
 | --- | --- | --- |
-| `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required` | Business precondition failed on input |
+| `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required`, `invalid_email_template_event_type` | Business precondition failed on input |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token` | Missing, expired, or invalid JWT |
-| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden`, `manuscript_version_access_forbidden` | Authenticated user lacks required role, ownership, or round-scoped access (or is recused due to Self-COI) |
-| `404` | `not_found`, `manuscript_not_found`, `journal_not_found` | Resource does not exist |
+| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden`, `manuscript_version_access_forbidden`, `notification_access_forbidden` | Authenticated user lacks required role, ownership, or round-scoped access (or is recused due to Self-COI) |
+| `404` | `not_found`, `manuscript_not_found`, `journal_not_found`, `notification_not_found` | Resource does not exist |
 | `409` | `conflict`, `invalid_status_transition`, `editor_conflict_of_interest`, `reviewer_conflict_of_interest`, `duplicate_review_invitation`, `invitation_not_cancellable`, `quality_gate_not_met` | State conflict, duplicate, COI, or quality gate failure |
 | `413` | `file_too_large` | Uploaded PDF exceeds `MAX_UPLOAD_SIZE_BYTES` (20 MB) |
 | `415` | `invalid_file_type` | Uploaded file is not `application/pdf` |
@@ -113,6 +113,9 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 | `GET /manuscripts/{id}/reviews` | No | Masked (decided rounds only) | Own review only | Full unmasked | Full unmasked | Full unmasked |
 | `POST /manuscripts/{id}/decisions` | No | No | No | Yes (no override) | Yes (+ override) | Yes (+ override) |
 | `GET /manuscripts/{id}/decisions` | No | Yes | No | Yes | Yes | Yes |
+| `GET /notifications`, `POST /notifications/{id}/read`, `POST /notifications/read-all` | No | Yes (own) | Yes (own) | Yes (own) | Yes (own) | Yes (own) |
+| `GET /admin/email-logs` | No | No | No | No | No | Yes |
+| `GET/PUT /journals/{id}/email-templates` | No | No | No | No | Yes | Yes |
 
 ### Additional Integration Contracts (Sprint 2 P0)
 
@@ -127,6 +130,21 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 - **Assignment & Invitation COI Guards:** `POST /api/v1/manuscripts/{manuscript_id}/assign-editor` rejects assigning a manuscript's author or co-author with `409 Conflict` (`code: "editor_conflict_of_interest"`). `POST /api/v1/manuscripts/{manuscript_id}/invitations` additionally rejects inviting the calling editor (`reviewer_id == current_user.id`) or the manuscript's assigned Handling Editor (`reviewer_id == assigned_editor_id`) with `409 Conflict` (`code: "reviewer_conflict_of_interest"`).
 - **Cancel Review Invitation (`POST /api/v1/review-invitations/{invitation_id}/cancel`):** Available to users with editorial access to the manuscript (respecting Self-COI recusal). Permitted only when the invitation is `pending`, or `accepted` with no submitted review (`completed`, `declined`, `cancelled`, and `expired` return `409 Conflict`, `code: "invitation_not_cancellable"`). Transitions status to `cancelled`, preserves the audit record, immediately revokes manuscript/PDF access for that invitation, and allows re-inviting the reviewer in the same round.
 - **Production JWT Secret Guard:** Application startup fails fast with a configuration `ValueError` if `ENVIRONMENT=production` and `JWT_SECRET_KEY` is empty or still set to the default development key.
+
+### Notifications, Pluggable Email Adapter & Per-Journal Templates (08)
+
+- **Automatic Workflow Notifications & Email Dispatch:** Persists targeted in-app `Notification` records and dispatches emails through `EmailAdapter` across all 10 active Sprint 2 workflow events (`manuscript_submitted`, `editor_assigned`, `desk_rejected`, `reviewer_invited`, `invitation_responded`, `invitation_cancelled`, `review_submitted`, `decision_issued`, `revision_submitted`, and `manuscript_withdrawn` for submitted/active manuscripts). Editorial recipient lists strictly exclude Self-COI authors/co-authors and fall back from unassigned/revoked Handling Editors to COI-filtered journal Chief Editors. All notification and email payloads preserve `double_anonymous` confidentiality.
+- **Notification Inbox API:**
+  - `GET /api/v1/notifications?unread_only=false&page=1&page_size=20`: Returns the authenticated user's notifications newest-first with standard pagination (`page`, `page_size`, `total`, `items`) plus an `unread_count` integer badge counter.
+  - `POST /api/v1/notifications/{notification_id}/read`: Marks a single notification owned by the current user as read (`403 notification_access_forbidden` for another user's notification, `404 notification_not_found` if absent).
+  - `POST /api/v1/notifications/read-all`: Marks all unread notifications for the authenticated user as read and returns `{ "updated_count": <int> }`.
+- **Pluggable `EmailAdapter` & Admin Audit Log (`GET /api/v1/admin/email-logs`):**
+  - Default zero-cost `DatabaseEmailAdapter` writes structured log output and persists audit entries into `email_logs` (`provider="database"`, `status="logged"`).
+  - Optional `SmtpEmailAdapter` activates automatically when `SMTP_HOST` is set (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS`), recording `status="sent"` or `status="failed"` + `error_message` in `email_logs`. SMTP or adapter errors are strictly non-fatal and never fail workflow HTTP requests.
+  - `GET /api/v1/admin/email-logs?page=1&page_size=20` (System Admin only; `403 admin_required` otherwise) returns newest-first paginated email audit entries (optionally filterable by `status` and `recipient_email`).
+- **Per-Journal Email Templates (15-Template Catalog):**
+  - `GET /api/v1/journals/{journal_id}/email-templates` (journal `chief_editor` or System Admin; `403` otherwise) returns all 15 effective templates (the 10 active Sprint 2 events plus 5 forward-compatible automation/publishing keys: `editor_invited`, `editor_reminder`, `reviewer_reminder`, `author_revision_reminder`, `manuscript_published`), each indicating `customized` vs default and supported placeholders.
+  - `PUT /api/v1/journals/{journal_id}/email-templates/{event_type}` (journal `chief_editor` or System Admin; `403` otherwise) validates `event_type` against the 15-event catalog (`400 invalid_email_template_event_type` for unknown keys), enforces single-line subjects without `\r`/`\n`, and upserts `subject_template`, `body_template`, and `is_active` (setting `is_active=false` pauses outgoing emails for that event in that journal while keeping in-app notifications active). Unknown or malformed `{placeholders}` are safely left intact without raising formatting errors.
 
 ---
 

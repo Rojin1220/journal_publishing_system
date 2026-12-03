@@ -3,8 +3,9 @@
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
+from app.adapters.email import EmailAdapter
 from app.adapters.storage import StorageAdapter
-from app.api.deps import get_current_user, get_storage_adapter
+from app.api.deps import get_current_user, get_email_adapter, get_storage_adapter
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.pagination import PaginatedResponse
@@ -211,6 +212,7 @@ def submit_manuscript(
     payload: WorkflowNoteRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ManuscriptResponse:
     """Transition a draft manuscript with an uploaded PDF to submitted status."""
     manuscript = workflow_service.submit_manuscript(
@@ -218,6 +220,7 @@ def submit_manuscript(
         manuscript_id=manuscript_id,
         current_user=current_user,
         note=payload.note if payload else None,
+        email_adapter=email_adapter,
     )
     return ManuscriptResponse.model_validate(manuscript)
 
@@ -232,6 +235,7 @@ def withdraw_manuscript(
     payload: WorkflowNoteRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ManuscriptResponse:
     """Transition an author's non-published, non-rejected manuscript to withdrawn."""
     manuscript = workflow_service.withdraw_manuscript(
@@ -239,6 +243,7 @@ def withdraw_manuscript(
         manuscript_id=manuscript_id,
         current_user=current_user,
         note=payload.note if payload else None,
+        email_adapter=email_adapter,
     )
     return ManuscriptResponse.model_validate(manuscript)
 
@@ -271,6 +276,7 @@ def assign_handling_editor(
     payload: AssignEditorRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ManuscriptResponse:
     """Assign a journal editor (handling_editor or chief_editor) to handle this manuscript."""
     manuscript = workflow_service.assign_handling_editor(
@@ -278,6 +284,7 @@ def assign_handling_editor(
         manuscript_id=manuscript_id,
         editor_id=payload.editor_id,
         current_user=current_user,
+        email_adapter=email_adapter,
     )
     return ManuscriptResponse.model_validate(manuscript)
 
@@ -313,6 +320,7 @@ def desk_reject_manuscript(
     payload: DeskRejectRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ManuscriptResponse:
     """Transition a manuscript in desk_review to rejected with a logged rationale."""
     manuscript = workflow_service.desk_reject_manuscript(
@@ -320,6 +328,7 @@ def desk_reject_manuscript(
         manuscript_id=manuscript_id,
         current_user=current_user,
         rationale=payload.rationale,
+        email_adapter=email_adapter,
     )
     return ManuscriptResponse.model_validate(manuscript)
 

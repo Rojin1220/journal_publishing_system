@@ -13,21 +13,22 @@ flowchart TD
     Client["Frontend / QA / API Clients"] --> Router["API / Router Layer (app/api/v1/)<br/>FastAPI routes, Pydantic v2 schemas, JWT & RBAC deps"]
     Router --> Service["Service Layer (app/services/)<br/>Workflow state machine, anonymity projection, quality gates, COI checks"]
     Service --> Models["Data / ORM Layer (app/models/ + alembic/)<br/>SQLAlchemy 2.0 entities, FK & unique constraints, migrations"]
-    Service --> Adapters["Adapter Layer (app/adapters/)<br/>Swappable interfaces: StorageAdapter (and Email/Plagiarism/ORCID in Weeks 2-3)"]
+    Service --> Adapters["Adapter Layer (app/adapters/)<br/>Swappable interfaces: StorageAdapter, EmailAdapter (plus Plagiarism/ORCID)"]
     Models --> DB[("SQLite (default) or PostgreSQL<br/>via DATABASE_URL")]
     Adapters --> FS["Local Filesystem Storage (./storage)"]
+    Adapters --> Mail["Database Audit (default) or Optional SMTP"]
 ```
 
-- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal and cross-journal RBAC dependencies (`get_current_user`, `require_system_admin`, `require_chief_editor_or_admin`, `require_journal_roles`), and structured JSON error envelopes. Never contains raw business rules. Application startup (`app/main.py` + `app/core/config.py`) also enforces a fail-fast production JWT secret guard when `ENVIRONMENT=production`.
-- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), active-user guards and minimal-projection directory search (`user_service.py`, `journal_service.py`), editorial Self-COI recusal (`is_manuscript_author_or_coauthor` + `has_editorial_access`), round-scoped reviewer version access, role- and anonymity-aware DTO/filename projection (`manuscript_service.py`, `review_service.py`, `workflow_service.py`), review invitation cancellation, conflict-of-interest checks, and acceptance quality gates (`decision_service.py`).
+- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal and cross-journal RBAC dependencies (`get_current_user`, `require_system_admin`, `require_chief_editor_or_admin`, `require_journal_roles`), adapter dependency factories (`get_storage_adapter`, `get_email_adapter`), and structured JSON error envelopes. Never contains raw business rules. Application startup (`app/main.py` + `app/core/config.py`) also enforces a fail-fast production JWT secret guard when `ENVIRONMENT=production`.
+- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), active-user guards and minimal-projection directory search (`user_service.py`, `journal_service.py`), editorial Self-COI recusal (`is_manuscript_author_or_coauthor` + `has_editorial_access`), round-scoped reviewer version access, role- and anonymity-aware DTO/filename projection (`manuscript_service.py`, `review_service.py`, `workflow_service.py`), review invitation cancellation, conflict-of-interest checks, acceptance quality gates (`decision_service.py`), and COI-filtered workflow notifications, 15-template safe rendering, and email audit persistence (`notification_service.py`, `email_templates.py`).
 - **Data / ORM Layer (`app/models/`, `alembic/versions/`):** Declarative SQLAlchemy 2.0 models with explicit foreign keys, unique constraints, check constraints, and portable Alembic migrations.
-- **Adapter Layer (`app/adapters/`):** Abstract interfaces with zero-cost local defaults (`LocalFilesystemStorageAdapter`, plus upcoming `EmailAdapter`, `PlagiarismProvider`, and `OrcidClient`) cleanly overridable in `pytest` via FastAPI dependency overrides.
+- **Adapter Layer (`app/adapters/`):** Abstract interfaces with zero-cost local defaults (`LocalFilesystemStorageAdapter`, `DatabaseEmailAdapter` + optional `SmtpEmailAdapter`, plus upcoming `PlagiarismProvider` and `OrcidClient`) cleanly overridable in `pytest` via FastAPI dependency overrides.
 
 ---
 
 ## 2. Entity-Relationship Diagram (ERD)
 
-Matches the live Alembic schema through revision `0006_create_editorial_decisions`:
+Matches the live Alembic schema through revision `0007_create_notifications_email_logs_and_templates`:
 
 ```mermaid
 erDiagram
@@ -167,9 +168,44 @@ erDiagram
         text override_reason
     }
 
+    notifications {
+        int id PK
+        int user_id FK
+        string event_type
+        string title
+        text body
+        string entity_type
+        int entity_id
+        bool is_read
+        datetime created_at
+    }
+
+    email_logs {
+        int id PK
+        string recipient_email
+        string subject
+        text body
+        string status
+        string provider
+        text error_message
+        datetime created_at
+    }
+
+    journal_email_templates {
+        int id PK
+        int journal_id FK
+        string event_type
+        string subject_template
+        text body_template
+        bool is_active
+        datetime updated_at
+    }
+
     journals ||--|| journal_workflow_configs : "has config"
     journals ||--o{ journal_memberships : "has members"
+    journals ||--o{ journal_email_templates : "customizes templates"
     users ||--o{ journal_memberships : "holds roles"
+    users ||--o{ notifications : "receives"
     journals ||--o{ manuscripts : "receives"
     users ||--o{ manuscripts : "submits / handles"
     manuscripts ||--o{ manuscript_authors : "has co-authors"

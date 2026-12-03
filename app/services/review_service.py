@@ -6,6 +6,7 @@ from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.adapters.email import EmailAdapter
 from app.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.decision import EditorialDecision
 from app.models.journal import AnonymityMode, JournalMembership, JournalRole
@@ -23,7 +24,7 @@ from app.schemas.review import (
     ReviewInvitationResponse,
     ReviewResponse,
 )
-from app.services import journal_service, manuscript_service
+from app.services import journal_service, manuscript_service, notification_service
 
 _ACTIVE_INVITATION_STATUSES = (
     ReviewInvitationStatus.PENDING.value,
@@ -152,6 +153,7 @@ def invite_reviewer(
     manuscript_id: int,
     payload: ReviewInvitationCreateRequest,
     current_user: User,
+    email_adapter: EmailAdapter | None = None,
 ) -> ReviewInvitationResponse:
     """Invite an eligible journal reviewer to evaluate a manuscript in under_review."""
     manuscript = manuscript_service.get_manuscript_or_404(db, manuscript_id)
@@ -263,6 +265,11 @@ def invite_reviewer(
     db.commit()
 
     loaded = _get_invitation_or_404(db, invitation.id)
+    notification_service.notify_reviewer_invited(
+        db,
+        invitation=loaded,
+        email_adapter=email_adapter,
+    )
     return _to_invitation_response(loaded)
 
 
@@ -356,6 +363,7 @@ def accept_invitation(
     *,
     invitation_id: int,
     current_user: User,
+    email_adapter: EmailAdapter | None = None,
 ) -> ReviewInvitationResponse:
     """Accept a pending review invitation as the invited reviewer."""
     invitation = _get_invitation_or_404(db, invitation_id)
@@ -387,6 +395,12 @@ def accept_invitation(
     db.commit()
 
     loaded = _get_invitation_or_404(db, invitation.id)
+    notification_service.notify_invitation_responded(
+        db,
+        invitation=loaded,
+        response_status=ReviewInvitationStatus.ACCEPTED,
+        email_adapter=email_adapter,
+    )
     return _to_invitation_response(loaded)
 
 
@@ -396,6 +410,7 @@ def decline_invitation(
     invitation_id: int,
     decline_reason: str | None,
     current_user: User,
+    email_adapter: EmailAdapter | None = None,
 ) -> ReviewInvitationResponse:
     """Decline a pending review invitation with an optional reason."""
     invitation = _get_invitation_or_404(db, invitation_id)
@@ -419,6 +434,12 @@ def decline_invitation(
     db.commit()
 
     loaded = _get_invitation_or_404(db, invitation.id)
+    notification_service.notify_invitation_responded(
+        db,
+        invitation=loaded,
+        response_status=ReviewInvitationStatus.DECLINED,
+        email_adapter=email_adapter,
+    )
     return _to_invitation_response(loaded)
 
 
@@ -427,6 +448,7 @@ def cancel_invitation(
     *,
     invitation_id: int,
     current_user: User,
+    email_adapter: EmailAdapter | None = None,
 ) -> ReviewInvitationResponse:
     """Cancel a pending or unreviewed accepted invitation (editorial access required)."""
     invitation = _get_invitation_or_404(db, invitation_id)
@@ -457,6 +479,11 @@ def cancel_invitation(
     db.commit()
 
     loaded = _get_invitation_or_404(db, invitation.id)
+    notification_service.notify_invitation_cancelled(
+        db,
+        invitation=loaded,
+        email_adapter=email_adapter,
+    )
     return _to_invitation_response(loaded)
 
 
@@ -466,6 +493,7 @@ def submit_review(
     invitation_id: int,
     payload: ReviewCreateRequest,
     current_user: User,
+    email_adapter: EmailAdapter | None = None,
 ) -> ReviewResponse:
     """Submit a structured peer review once for an accepted invitation."""
     invitation = _get_invitation_or_404(db, invitation_id)
@@ -529,6 +557,13 @@ def submit_review(
     db.add(review)
     db.add(invitation)
     db.commit()
+
+    notification_service.notify_review_submitted(
+        db,
+        manuscript=manuscript,
+        review_round=invitation.review_round,
+        email_adapter=email_adapter,
+    )
 
     loaded_review = db.scalar(
         select(Review)

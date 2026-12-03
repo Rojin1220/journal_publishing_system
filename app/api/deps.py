@@ -6,6 +6,7 @@ from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.adapters.email import DatabaseEmailAdapter, EmailAdapter, SmtpEmailAdapter
 from app.adapters.storage import LocalFilesystemStorageAdapter, StorageAdapter
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
@@ -109,3 +110,12 @@ def get_storage_adapter(
 ) -> StorageAdapter:
     """Return the configured file storage adapter (local filesystem by default)."""
     return LocalFilesystemStorageAdapter(settings.storage_dir)
+
+
+def get_email_adapter(
+    settings: Settings = Depends(get_settings),
+) -> EmailAdapter:
+    """Return SmtpEmailAdapter when SMTP_HOST is configured, else DatabaseEmailAdapter."""
+    if settings.smtp_host and settings.smtp_host.strip():
+        return SmtpEmailAdapter(settings=settings)
+    return DatabaseEmailAdapter()

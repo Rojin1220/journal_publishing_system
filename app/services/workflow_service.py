@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.adapters.email import EmailAdapter
 from app.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.journal import JournalMembership, JournalRole, JournalWorkflowConfig
 from app.models.manuscript import (
@@ -15,7 +16,7 @@ from app.models.manuscript import (
 )
 from app.models.user import User
 from app.schemas.manuscript import ManuscriptStatusHistoryResponse
-from app.services import journal_service, manuscript_service
+from app.services import journal_service, manuscript_service, notification_service
 
 _TERMINAL_STATUSES: frozenset[ManuscriptStatus] = frozenset(
     {
@@ -170,6 +171,7 @@ def submit_manuscript(
     manuscript_id: int,
     current_user: User,
     note: str | None = None,
+    email_adapter: EmailAdapter | None = None,
 ) -> Manuscript:
     """Formally submit a draft manuscript once at least one PDF version has been uploaded."""
     manuscript = manuscript_service.get_manuscript_or_404(db, manuscript_id)
@@ -205,7 +207,13 @@ def submit_manuscript(
         note=note,
     )
     db.commit()
-    return manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    refreshed = manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    notification_service.notify_manuscript_submitted(
+        db,
+        manuscript=refreshed,
+        email_adapter=email_adapter,
+    )
+    return refreshed
 
 
 def withdraw_manuscript(
@@ -214,6 +222,7 @@ def withdraw_manuscript(
     manuscript_id: int,
     current_user: User,
     note: str | None = None,
+    email_adapter: EmailAdapter | None = None,
 ) -> Manuscript:
     """Withdraw a non-published, non-rejected manuscript by its submitting author."""
     manuscript = manuscript_service.get_manuscript_or_404(db, manuscript_id)
@@ -224,6 +233,7 @@ def withdraw_manuscript(
             details={"manuscript_id": manuscript_id},
         )
 
+    previous_status = ManuscriptStatus(manuscript.status)
     transition_manuscript_status(
         db,
         manuscript=manuscript,
@@ -232,7 +242,14 @@ def withdraw_manuscript(
         note=note,
     )
     db.commit()
-    return manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    refreshed = manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    if previous_status != ManuscriptStatus.DRAFT:
+        notification_service.notify_manuscript_withdrawn(
+            db,
+            manuscript=refreshed,
+            email_adapter=email_adapter,
+        )
+    return refreshed
 
 
 def list_status_history_responses_for_user(
@@ -337,6 +354,7 @@ def assign_handling_editor(
     manuscript_id: int,
     editor_id: int,
     current_user: User,
+    email_adapter: EmailAdapter | None = None,
 ) -> Manuscript:
     """Assign a user holding handling_editor or chief_editor role in the same journal."""
     manuscript = manuscript_service.get_manuscript_or_404(db, manuscript_id)
@@ -393,7 +411,14 @@ def assign_handling_editor(
     manuscript.assigned_editor_id = candidate.id
     db.add(manuscript)
     db.commit()
-    return manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    refreshed = manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    notification_service.notify_editor_assigned(
+        db,
+        manuscript=refreshed,
+        assigned_editor=candidate,
+        email_adapter=email_adapter,
+    )
+    return refreshed
 
 
 def start_desk_review(
@@ -424,6 +449,7 @@ def desk_reject_manuscript(
     manuscript_id: int,
     current_user: User,
     rationale: str,
+    email_adapter: EmailAdapter | None = None,
 ) -> Manuscript:
     """Desk-reject a manuscript currently in desk_review with a documented rationale."""
     manuscript = manuscript_service.get_manuscript_or_404(db, manuscript_id)
@@ -448,7 +474,14 @@ def desk_reject_manuscript(
         note=rationale,
     )
     db.commit()
-    return manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    refreshed = manuscript_service.get_manuscript_or_404(db, manuscript.id)
+    notification_service.notify_desk_rejected(
+        db,
+        manuscript=refreshed,
+        rationale=rationale,
+        email_adapter=email_adapter,
+    )
+    return refreshed
 
 
 def advance_to_under_review(

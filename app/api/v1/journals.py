@@ -19,7 +19,11 @@ from app.schemas.journal import (
     JournalWorkflowConfigUpdateRequest,
 )
 from app.schemas.manuscript import ManuscriptResponse
-from app.services import journal_service, workflow_service
+from app.schemas.notification import (
+    JournalEmailTemplateResponse,
+    JournalEmailTemplateUpsertRequest,
+)
+from app.services import journal_service, notification_service, workflow_service
 
 router = APIRouter(prefix="/journals", tags=["Journals & RBAC"])
 
@@ -250,4 +254,39 @@ def list_journal_manuscripts(
         page_size=page_size,
         total=total,
         items=[ManuscriptResponse.model_validate(m) for m in items],
+    )
+
+
+@router.get(
+    "/{journal_id}/email-templates",
+    response_model=list[JournalEmailTemplateResponse],
+    summary="List effective journal email templates (Chief Editor or System Admin)",
+)
+def list_journal_email_templates(
+    journal_id: int,
+    _actor: User = Depends(require_journal_roles(JournalRole.CHIEF_EDITOR)),
+    db: Session = Depends(get_db),
+) -> list[JournalEmailTemplateResponse]:
+    """Return all 15 supported email templates for a journal, indicating customized vs default."""
+    return notification_service.list_journal_email_templates(db, journal_id=journal_id)
+
+
+@router.put(
+    "/{journal_id}/email-templates/{event_type}",
+    response_model=JournalEmailTemplateResponse,
+    summary="Customize a per-journal email template (Chief Editor or System Admin)",
+)
+def upsert_journal_email_template(
+    journal_id: int,
+    event_type: str,
+    payload: JournalEmailTemplateUpsertRequest,
+    _actor: User = Depends(require_journal_roles(JournalRole.CHIEF_EDITOR)),
+    db: Session = Depends(get_db),
+) -> JournalEmailTemplateResponse:
+    """Validate event_type against the 15-template catalog and upsert the journal's custom template."""
+    return notification_service.upsert_journal_email_template(
+        db,
+        journal_id=journal_id,
+        raw_event_type=event_type,
+        payload=payload,
     )
