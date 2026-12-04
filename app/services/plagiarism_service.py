@@ -13,7 +13,7 @@ from app.adapters.plagiarism import (
     PlagiarismProvider,
     PlagiarismSourceMatch,
 )
-from app.adapters.similarity import tokenize_raw_words
+from app.adapters.similarity import clamp_similarity_percentage, tokenize_raw_words
 from app.core.errors import ForbiddenError, NotFoundError
 from app.models.manuscript import Manuscript, ManuscriptStatus, ManuscriptVersion
 from app.models.plagiarism import (
@@ -164,6 +164,27 @@ def _classify_source_scope(
     return PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED
 
 
+@dataclass(frozen=True)
+class _ProjectedMatchedSource:
+    """Typed service-layer projection for deterministic sorting and privacy-safe serialization."""
+
+    response: PlagiarismMatchedSourceResponse
+    sort_id: int
+    sort_title: str
+    is_double_submission_trigger: bool
+
+
+def _is_double_submission_trigger(
+    scope: PlagiarismSourceScope,
+    similarity_score: float,
+) -> bool:
+    """Return True when a match against another journal's unpublished manuscript hits >= 30%."""
+    return (
+        scope == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED
+        and similarity_score >= DOUBLE_SUBMISSION_THRESHOLD
+    )
+
+
 def _project_matched_sources(
     *,
     target_manuscript: Manuscript,
@@ -174,7 +195,7 @@ def _project_matched_sources(
 
     Applies identically regardless of which PlagiarismProvider implementation was injected.
     """
-    projected: list[tuple[float, str, int, str, dict[str, object]]] = []
+    projected: list[_ProjectedMatchedSource] = []
     potential_double_submission = False
     max_match_score = 0.0
 
@@ -185,7 +206,7 @@ def _project_matched_sources(
         if candidate is None:
             continue
 
-        pair_score = round(max(0.0, min(100.0, float(match.similarity_score))), 2)
+        pair_score = clamp_similarity_percentage(match.similarity_score)
         if pair_score > max_match_score:
             max_match_score = pair_score
 
@@ -193,56 +214,67 @@ def _project_matched_sources(
             target_journal_id=target_manuscript.journal_id,
             candidate=candidate,
         )
-        is_double_submission_trigger = (
-            scope == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED
-            and pair_score >= DOUBLE_SUBMISSION_THRESHOLD
-        )
-        if is_double_submission_trigger:
+        is_trigger = _is_double_submission_trigger(scope, pair_score)
+        if is_trigger:
             potential_double_submission = True
 
-        if pair_score < MIN_REPORTED_SOURCE_SCORE and not is_double_submission_trigger:
+        if pair_score < MIN_REPORTED_SOURCE_SCORE and not is_trigger:
             continue
 
         if scope == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED:
-            entry: dict[str, object] = {
-                "source_scope": scope.value,
-                "matched_manuscript_id": None,
-                "matched_version_number": None,
-                "journal_id": None,
-                "title": CONFIDENTIAL_CROSS_JOURNAL_TITLE,
-                "similarity_score": pair_score,
-                "matched_excerpts": [],
-            }
+            response = PlagiarismMatchedSourceResponse(
+                source_scope=scope,
+                matched_manuscript_id=None,
+                matched_version_number=None,
+                journal_id=None,
+                title=CONFIDENTIAL_CROSS_JOURNAL_TITLE,
+                similarity_score=pair_score,
+                matched_excerpts=[],
+            )
             sort_id = 0
             sort_title = CONFIDENTIAL_CROSS_JOURNAL_TITLE
         else:
-            entry = {
-                "source_scope": scope.value,
-                "matched_manuscript_id": candidate.manuscript_id,
-                "matched_version_number": candidate.version_number,
-                "journal_id": candidate.journal_id,
-                "title": candidate.title,
-                "similarity_score": pair_score,
-                "matched_excerpts": list(match.matched_excerpts),
-            }
+            response = PlagiarismMatchedSourceResponse(
+                source_scope=scope,
+                matched_manuscript_id=candidate.manuscript_id,
+                matched_version_number=candidate.version_number,
+                journal_id=candidate.journal_id,
+                title=candidate.title,
+                similarity_score=pair_score,
+                matched_excerpts=list(match.matched_excerpts),
+            )
             sort_id = candidate.manuscript_id
             sort_title = candidate.title
 
-        projected.append((pair_score, scope.value, sort_id, sort_title, entry))
+        projected.append(
+            _ProjectedMatchedSource(
+                response=response,
+                sort_id=sort_id,
+                sort_title=sort_title,
+                is_double_submission_trigger=is_trigger,
+            )
+        )
 
-    projected.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+    projected.sort(
+        key=lambda item: (
+            -item.response.similarity_score,
+            item.response.source_scope.value,
+            item.sort_id,
+            item.sort_title,
+        )
+    )
 
-    selected = [item[4] for item in projected[:MAX_REPORTED_SOURCES]]
+    selected = list(projected[:MAX_REPORTED_SOURCES])
     # Ensure any cross-journal double-submission trigger is never dropped by top-N truncation.
     if len(projected) > MAX_REPORTED_SOURCES:
-        for pair_score, scope_value, _, _, entry in projected[MAX_REPORTED_SOURCES:]:
-            if (
-                scope_value == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED.value
-                and pair_score >= DOUBLE_SUBMISSION_THRESHOLD
-            ):
-                selected.append(entry)
+        selected.extend(
+            item
+            for item in projected[MAX_REPORTED_SOURCES:]
+            if item.is_double_submission_trigger
+        )
 
-    return selected, potential_double_submission, max_match_score
+    serialized = [item.response.model_dump(mode="json") for item in selected]
+    return serialized, potential_double_submission, max_match_score
 
 
 def serialize_plagiarism_report(report: PlagiarismReport) -> PlagiarismReportResponse:
@@ -325,7 +357,7 @@ def run_plagiarism_check(
         overall_score = 0.0
     else:
         raw_overall = max(float(provider_result.similarity_score), max_match_score)
-        overall_score = round(max(0.0, min(100.0, raw_overall)), 2)
+        overall_score = clamp_similarity_percentage(raw_overall)
 
     status = classify_similarity_status(overall_score)
 

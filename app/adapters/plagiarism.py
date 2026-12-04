@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from app.adapters.similarity import (
     build_tfidf_vector,
+    clamp_similarity_percentage,
     compute_combined_similarity,
     compute_idf,
     cosine_similarity,
@@ -109,7 +110,7 @@ class LocalPlagiarismProvider(PlagiarismProvider):
                 shingle_jaccard=shingle_jacc,
                 has_shingles=has_shingles,
             )
-            pair_score = round(max(0.0, min(100.0, combined * 100.0)), 2)
+            pair_score = clamp_similarity_percentage(combined * 100.0)
 
             if pair_score > max_similarity:
                 max_similarity = pair_score
@@ -129,8 +130,7 @@ class LocalPlagiarismProvider(PlagiarismProvider):
                 )
 
         matches.sort(key=lambda item: (-item.similarity_score, item.document_id))
-        overall_score = round(max(0.0, min(100.0, max_similarity)), 2)
         return PlagiarismCheckResult(
-            similarity_score=overall_score,
+            similarity_score=max_similarity,
             matches=matches,
         )

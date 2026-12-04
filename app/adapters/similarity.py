@@ -266,6 +266,11 @@ def jaccard_similarity(set_a: set[_T], set_b: set[_T]) -> float:
     return max(0.0, min(1.0, intersection_size / union_size))
 
 
+def clamp_similarity_percentage(score: float) -> float:
+    """Clamp a similarity percentage to [0.0, 100.0] rounded to two decimal places."""
+    return round(max(0.0, min(100.0, float(score))), 2)
+
+
 def compute_combined_similarity(
     *,
     tfidf_cosine: float,

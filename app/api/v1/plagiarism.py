@@ -1,6 +1,6 @@
 """Editorial plagiarism screening and report history endpoints."""
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.adapters.plagiarism import PlagiarismProvider
@@ -21,7 +21,11 @@ router = APIRouter(tags=["Plagiarism Screening"])
 )
 def trigger_plagiarism_check(
     manuscript_id: int,
-    version_number: int,
+    version_number: int = Path(
+        ...,
+        ge=1,
+        description="Target manuscript version number (1-based).",
+    ),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     provider: PlagiarismProvider = Depends(get_plagiarism_provider),

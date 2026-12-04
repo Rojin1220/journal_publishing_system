@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 import io
+import textwrap
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -36,8 +37,16 @@ def _pdf_with_text(text: str) -> bytes:
         .replace("\r", " ")
         .replace("\n", " ")
     )
-    # Split into lines of ~90 characters to keep PDF text operators clean and readable.
-    chunks = [escaped[i : i + 90] for i in range(0, len(escaped), 90)] or [""]
+    # Wrap lines on word boundaries (~90 chars) so pypdf extracts intact words cleanly.
+    chunks = (
+        textwrap.wrap(
+            escaped,
+            width=90,
+            break_long_words=True,
+            break_on_hyphens=False,
+        )
+        or [""]
+    )
     lines = ["BT", "/F1 11 Tf", "50 750 Td", "14 TL"]
     for idx, chunk in enumerate(chunks):
         if idx == 0:
@@ -1264,3 +1273,146 @@ def test_service_layer_enforces_exact_thresholds_and_privacy_for_any_provider_an
             assert f'"matched_manuscript_id":{ms_b["id"]}' not in resp.text.replace(" ", "")
     finally:
         app.dependency_overrides.pop(get_plagiarism_provider, None)
+
+
+def test_plagiarism_endpoints_require_authentication_and_validate_version_number(
+    client: TestClient,
+    admin_headers: dict[str, str],
+    register_user: Callable[..., dict[str, Any]],
+    auth_headers_for: Callable[..., dict[str, str]],
+) -> None:
+    """All plagiarism endpoints require Bearer auth (401) and positive 1-based version_number (422)."""
+    unauth_post = client.post("/api/v1/manuscripts/1/versions/1/plagiarism-checks")
+    assert unauth_post.status_code == 401
+
+    unauth_list = client.get("/api/v1/manuscripts/1/plagiarism-reports")
+    assert unauth_list.status_code == 401
+
+    unauth_detail = client.get("/api/v1/plagiarism-reports/1")
+    assert unauth_detail.status_code == 401
+
+    journal = _create_journal(client, admin_headers, title="Validation Journal", slug="val-plag-j")
+    chief = register_user(email="chief.val.plag@uni.edu")
+    author = register_user(email="author.val.plag@uni.edu")
+    _assign_role(client, admin_headers, journal_id=journal["id"], user_id=chief["id"], role="chief_editor")
+    chief_headers = auth_headers_for(email=chief["email"])
+    author_headers = auth_headers_for(email=author["email"])
+
+    ms = _create_and_upload_manuscript(
+        client,
+        journal_id=journal["id"],
+        author_headers=author_headers,
+        title="Version Bounds Test Manuscript",
+        abstract="Validating positive 1-based version_number bounds.",
+        keywords=["validation"],
+        pdf_bytes=_pdf_with_text(_UNRELATED_PROSE),
+        submit=True,
+    )
+
+    zero_post = client.post(
+        f"/api/v1/manuscripts/{ms['id']}/versions/0/plagiarism-checks",
+        headers=chief_headers,
+    )
+    assert zero_post.status_code == 422
+
+    zero_list = client.get(
+        f"/api/v1/manuscripts/{ms['id']}/plagiarism-reports",
+        params={"version_number": 0},
+        headers=chief_headers,
+    )
+    assert zero_list.status_code == 422
+
+
+def test_acceptance_allowed_with_high_similarity_when_plagiarism_gate_disabled(
+    client: TestClient,
+    admin_headers: dict[str, str],
+    register_user: Callable[..., dict[str, Any]],
+    auth_headers_for: Callable[..., dict[str, str]],
+) -> None:
+    """When require_plagiarism_check=False, high_similarity reports do not block acceptance."""
+    journal = _create_journal(
+        client,
+        admin_headers,
+        title="Opt-Out Plagiarism Gate Journal",
+        slug="opt-out-plag-gate",
+        min_reviewers=1,
+        require_plagiarism_check=False,
+        require_desk_review=False,
+    )
+
+    chief = register_user(email="chief.optout@uni.edu")
+    editor = register_user(email="editor.optout@uni.edu")
+    reviewer = register_user(email="reviewer.optout@uni.edu")
+    author = register_user(email="author.optout@uni.edu")
+    src_author = register_user(email="src.optout@uni.edu")
+
+    _assign_role(client, admin_headers, journal_id=journal["id"], user_id=chief["id"], role="chief_editor")
+    _assign_role(client, admin_headers, journal_id=journal["id"], user_id=editor["id"], role="handling_editor")
+    _assign_role(client, admin_headers, journal_id=journal["id"], user_id=reviewer["id"], role="reviewer")
+
+    chief_headers = auth_headers_for(email=chief["email"])
+    editor_headers = auth_headers_for(email=editor["email"])
+    reviewer_headers = auth_headers_for(email=reviewer["email"])
+    author_headers = auth_headers_for(email=author["email"])
+    src_author_headers = auth_headers_for(email=src_author["email"])
+
+    _create_and_upload_manuscript(
+        client,
+        journal_id=journal["id"],
+        author_headers=src_author_headers,
+        title="Corpus Reference Paper",
+        abstract="Reference BFT consensus paper.",
+        keywords=["bft", "consensus"],
+        pdf_bytes=_pdf_with_text(_CORPUS_SOURCE_PROSE),
+        submit=True,
+    )
+
+    ms_high = _create_and_upload_manuscript(
+        client,
+        journal_id=journal["id"],
+        author_headers=author_headers,
+        title="High Overlap Paper Without Plagiarism Gate",
+        abstract="Heavy overlap manuscript in a journal with plagiarism gate disabled.",
+        keywords=["consensus"],
+        pdf_bytes=_pdf_with_text(_HIGH_OVERLAP_PROSE),
+        submit=True,
+    )
+    assert (
+        client.post(
+            f"/api/v1/manuscripts/{ms_high['id']}/assign-editor",
+            headers=chief_headers,
+            json={"editor_id": editor["id"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/manuscripts/{ms_high['id']}/advance-to-review",
+            headers=editor_headers,
+        ).status_code
+        == 200
+    )
+    _complete_single_review(
+        client,
+        manuscript_id=ms_high["id"],
+        editor_headers=editor_headers,
+        reviewer_id=reviewer["id"],
+        reviewer_headers=reviewer_headers,
+    )
+
+    report = client.post(
+        f"/api/v1/manuscripts/{ms_high['id']}/versions/1/plagiarism-checks",
+        headers=editor_headers,
+    )
+    assert report.status_code == 201, report.text
+    assert report.json()["status"] == "high_similarity"
+    assert report.json()["similarity_score"] >= 30.0
+
+    accept_resp = client.post(
+        f"/api/v1/manuscripts/{ms_high['id']}/decisions",
+        headers=editor_headers,
+        json={"decision": "accept", "decision_letter": "Accepted with plagiarism gate disabled."},
+    )
+    assert accept_resp.status_code == 201, accept_resp.text
+    assert accept_resp.json()["decision"] == "accept"
+    assert accept_resp.json()["override_reason"] is None
