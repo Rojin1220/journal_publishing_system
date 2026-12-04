@@ -1,4 +1,9 @@
-"""Pluggable plagiarism screening provider interface and pure-Python deterministic implementation."""
+"""Pluggable plagiarism screening provider interface and pure-Python deterministic implementation.
+
+This adapter layer performs strictly domain-agnostic text similarity scoring on opaque
+document IDs and plain text. Multi-tenant privacy projection, source-scope classification,
+status thresholds, and double-submission policy live strictly in `app/services/plagiarism_service.py`.
+"""
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -15,63 +20,33 @@ from app.adapters.similarity import (
     tokenize_raw_words,
     tokenize_words,
 )
-from app.models.manuscript import ManuscriptStatus
-from app.models.plagiarism import PlagiarismSourceScope, PlagiarismStatus
 
-FLAGGED_SIMILARITY_THRESHOLD = 15.0
-HIGH_SIMILARITY_THRESHOLD = 30.0
-DOUBLE_SUBMISSION_THRESHOLD = 30.0
-MIN_REPORTED_SOURCE_SCORE = 5.0
-MAX_REPORTED_SOURCES = 10
 SHINGLE_SIZE = 5
-CONFIDENTIAL_CROSS_JOURNAL_TITLE = "Confidential manuscript in another journal"
 
 
 @dataclass(frozen=True)
 class PlagiarismCorpusDocument:
-    """Comparison corpus entry representing the latest version of another non-draft manuscript.
+    """Domain-agnostic comparison corpus document carrying only an opaque ID and plain text."""
 
-    Contains strictly non-PII comparison metadata (never author names, emails, or ORCIDs).
-    """
-
-    manuscript_id: int
-    version_number: int
-    journal_id: int
-    title: str
-    status: str
+    document_id: int
     text: str
 
 
 @dataclass(frozen=True)
-class PlagiarismMatchedSource:
-    """Single privacy-aware matched source returned by a PlagiarismProvider."""
+class PlagiarismSourceMatch:
+    """Raw pairwise text similarity result for a single corpus document."""
 
-    source_scope: PlagiarismSourceScope
-    matched_manuscript_id: int | None
-    matched_version_number: int | None
-    journal_id: int | None
-    title: str
+    document_id: int
     similarity_score: float
     matched_excerpts: list[str]
 
 
 @dataclass(frozen=True)
 class PlagiarismCheckResult:
-    """Structured plagiarism screening outcome returned by a PlagiarismProvider."""
+    """Domain-agnostic similarity screening output returned by a PlagiarismProvider."""
 
     similarity_score: float
-    status: PlagiarismStatus
-    potential_double_submission: bool
-    matched_sources: list[PlagiarismMatchedSource]
-
-
-def classify_similarity_status(similarity_score: float) -> PlagiarismStatus:
-    """Classify a 0.0-100.0 similarity percentage into clean, flagged, or high_similarity."""
-    if similarity_score >= HIGH_SIMILARITY_THRESHOLD:
-        return PlagiarismStatus.HIGH_SIMILARITY
-    if similarity_score >= FLAGGED_SIMILARITY_THRESHOLD:
-        return PlagiarismStatus.FLAGGED
-    return PlagiarismStatus.CLEAN
+    matches: list[PlagiarismSourceMatch]
 
 
 class PlagiarismProvider(ABC):
@@ -81,36 +56,28 @@ class PlagiarismProvider(ABC):
     def check_similarity(
         self,
         *,
-        target_manuscript_id: int,
-        target_journal_id: int,
+        target_document_id: int,
         target_text: str,
         corpus: Sequence[PlagiarismCorpusDocument],
     ) -> PlagiarismCheckResult:
-        """Compare target_text against corpus documents and return a privacy-safe report."""
+        """Compare target_text against corpus documents and return pairwise similarity scores."""
 
 
 class LocalPlagiarismProvider(PlagiarismProvider):
-    """Zero-cost pure-Python TF-IDF + 5-gram shingle Jaccard plagiarism screening engine."""
+    """Zero-cost pure-Python TF-IDF + 5-gram shingle Jaccard text-similarity provider."""
 
     def check_similarity(
         self,
         *,
-        target_manuscript_id: int,
-        target_journal_id: int,
+        target_document_id: int,
         target_text: str,
         corpus: Sequence[PlagiarismCorpusDocument],
     ) -> PlagiarismCheckResult:
-        # Defensive self-exclusion in addition to service-layer filtering.
         eligible_corpus = [
-            doc for doc in corpus if doc.manuscript_id != target_manuscript_id
+            doc for doc in corpus if doc.document_id != target_document_id
         ]
         if not target_text.strip() or not eligible_corpus:
-            return PlagiarismCheckResult(
-                similarity_score=0.0,
-                status=PlagiarismStatus.CLEAN,
-                potential_double_submission=False,
-                matched_sources=[],
-            )
+            return PlagiarismCheckResult(similarity_score=0.0, matches=[])
 
         target_tfidf_tokens = tokenize_words(target_text, remove_stopwords=True)
         target_raw_tokens = tokenize_raw_words(target_text)
@@ -123,8 +90,7 @@ class LocalPlagiarismProvider(PlagiarismProvider):
         target_vec = build_tfidf_vector(target_tfidf_tokens, idf)
 
         max_similarity = 0.0
-        potential_double_submission = False
-        matched_sources: list[PlagiarismMatchedSource] = []
+        matches: list[PlagiarismSourceMatch] = []
 
         for doc, doc_tfidf_tokens in zip(eligible_corpus, corpus_tfidf_tokens, strict=True):
             if not doc.text.strip():
@@ -135,7 +101,7 @@ class LocalPlagiarismProvider(PlagiarismProvider):
 
             doc_raw_tokens = tokenize_raw_words(doc.text)
             doc_shingles = extract_word_shingles(doc_raw_tokens, n=SHINGLE_SIZE)
-            has_shingles = bool(target_shingles) or bool(doc_shingles)
+            has_shingles = bool(target_shingles) and bool(doc_shingles)
             shingle_jacc = jaccard_similarity(target_shingles, doc_shingles)
 
             combined = compute_combined_similarity(
@@ -148,66 +114,23 @@ class LocalPlagiarismProvider(PlagiarismProvider):
             if pair_score > max_similarity:
                 max_similarity = pair_score
 
-            if doc.status == ManuscriptStatus.PUBLISHED.value:
-                scope = PlagiarismSourceScope.PUBLISHED_REPOSITORY
-            elif doc.journal_id == target_journal_id:
-                scope = PlagiarismSourceScope.SAME_JOURNAL
-            else:
-                scope = PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED
-
-            if (
-                scope == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED
-                and pair_score >= DOUBLE_SUBMISSION_THRESHOLD
-            ):
-                potential_double_submission = True
-
-            if pair_score < MIN_REPORTED_SOURCE_SCORE:
-                continue
-
-            if scope == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED:
-                matched_sources.append(
-                    PlagiarismMatchedSource(
-                        source_scope=scope,
-                        matched_manuscript_id=None,
-                        matched_version_number=None,
-                        journal_id=None,
-                        title=CONFIDENTIAL_CROSS_JOURNAL_TITLE,
-                        similarity_score=pair_score,
-                        matched_excerpts=[],
-                    )
-                )
-            else:
+            if pair_score > 0.0:
                 excerpts = extract_matched_excerpts(
                     target_text,
                     doc.text,
                     shingle_size=SHINGLE_SIZE,
                 )
-                matched_sources.append(
-                    PlagiarismMatchedSource(
-                        source_scope=scope,
-                        matched_manuscript_id=doc.manuscript_id,
-                        matched_version_number=doc.version_number,
-                        journal_id=doc.journal_id,
-                        title=doc.title,
+                matches.append(
+                    PlagiarismSourceMatch(
+                        document_id=doc.document_id,
                         similarity_score=pair_score,
                         matched_excerpts=excerpts,
                     )
                 )
 
-        matched_sources.sort(
-            key=lambda item: (
-                -item.similarity_score,
-                item.source_scope.value,
-                item.matched_manuscript_id or 0,
-                item.title,
-            )
-        )
-        top_sources = matched_sources[:MAX_REPORTED_SOURCES]
-
+        matches.sort(key=lambda item: (-item.similarity_score, item.document_id))
         overall_score = round(max(0.0, min(100.0, max_similarity)), 2)
         return PlagiarismCheckResult(
             similarity_score=overall_score,
-            status=classify_similarity_status(overall_score),
-            potential_double_submission=potential_double_submission,
-            matched_sources=top_sources,
+            matches=matches,
         )

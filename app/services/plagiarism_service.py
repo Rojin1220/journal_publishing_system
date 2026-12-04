@@ -1,5 +1,7 @@
 """Business logic for plagiarism screening, corpus construction, privacy masking, and report history."""
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 import json
 
 from sqlalchemy import select
@@ -9,11 +11,16 @@ from app.adapters.plagiarism import (
     LocalPlagiarismProvider,
     PlagiarismCorpusDocument,
     PlagiarismProvider,
+    PlagiarismSourceMatch,
 )
 from app.adapters.similarity import tokenize_raw_words
 from app.core.errors import ForbiddenError, NotFoundError
 from app.models.manuscript import Manuscript, ManuscriptStatus, ManuscriptVersion
-from app.models.plagiarism import PlagiarismReport, PlagiarismStatus
+from app.models.plagiarism import (
+    PlagiarismReport,
+    PlagiarismSourceScope,
+    PlagiarismStatus,
+)
 from app.models.user import User
 from app.schemas.plagiarism import (
     PlagiarismMatchedSourceResponse,
@@ -23,6 +30,33 @@ from app.services import manuscript_service
 
 MIN_EXTRACTED_TEXT_WORDS = 15
 MIN_EXTRACTED_TEXT_CHARS = 80
+
+FLAGGED_SIMILARITY_THRESHOLD = 15.0
+HIGH_SIMILARITY_THRESHOLD = 30.0
+DOUBLE_SUBMISSION_THRESHOLD = 30.0
+MIN_REPORTED_SOURCE_SCORE = 5.0
+MAX_REPORTED_SOURCES = 10
+CONFIDENTIAL_CROSS_JOURNAL_TITLE = "Confidential manuscript in another journal"
+
+
+@dataclass(frozen=True)
+class _CorpusEntryMetadata:
+    """Internal non-PII metadata for a corpus manuscript used strictly inside the service layer."""
+
+    manuscript_id: int
+    version_number: int
+    journal_id: int
+    title: str
+    status: ManuscriptStatus
+
+
+def classify_similarity_status(similarity_score: float) -> PlagiarismStatus:
+    """Classify a 0.0-100.0 similarity percentage into clean, flagged, or high_similarity."""
+    if similarity_score >= HIGH_SIMILARITY_THRESHOLD:
+        return PlagiarismStatus.HIGH_SIMILARITY
+    if similarity_score >= FLAGGED_SIMILARITY_THRESHOLD:
+        return PlagiarismStatus.FLAGGED
+    return PlagiarismStatus.CLEAN
 
 
 def build_manuscript_comparison_text(
@@ -77,8 +111,12 @@ def _load_comparison_corpus(
     db: Session,
     *,
     exclude_manuscript_id: int,
-) -> list[PlagiarismCorpusDocument]:
-    """Load the latest version of every other non-draft manuscript for similarity comparison."""
+) -> tuple[list[PlagiarismCorpusDocument], dict[int, _CorpusEntryMetadata]]:
+    """Load the latest version of every other non-draft manuscript for similarity comparison.
+
+    Returns domain-agnostic adapter documents (ID + text only) separately from the service-side
+    metadata map so cross-journal titles, journal IDs, and statuses never leave the service layer.
+    """
     rows = db.execute(
         select(Manuscript, ManuscriptVersion)
         .join(
@@ -94,19 +132,117 @@ def _load_comparison_corpus(
         .order_by(Manuscript.id.asc())
     ).all()
 
-    corpus: list[PlagiarismCorpusDocument] = []
+    adapter_docs: list[PlagiarismCorpusDocument] = []
+    metadata_by_id: dict[int, _CorpusEntryMetadata] = {}
     for other_manuscript, latest_version in rows:
-        corpus.append(
+        adapter_docs.append(
             PlagiarismCorpusDocument(
-                manuscript_id=other_manuscript.id,
-                version_number=latest_version.version_number,
-                journal_id=other_manuscript.journal_id,
-                title=other_manuscript.title,
-                status=other_manuscript.status,
+                document_id=other_manuscript.id,
                 text=build_manuscript_comparison_text(other_manuscript, latest_version),
             )
         )
-    return corpus
+        metadata_by_id[other_manuscript.id] = _CorpusEntryMetadata(
+            manuscript_id=other_manuscript.id,
+            version_number=latest_version.version_number,
+            journal_id=other_manuscript.journal_id,
+            title=other_manuscript.title,
+            status=ManuscriptStatus(other_manuscript.status),
+        )
+    return adapter_docs, metadata_by_id
+
+
+def _classify_source_scope(
+    *,
+    target_journal_id: int,
+    candidate: _CorpusEntryMetadata,
+) -> PlagiarismSourceScope:
+    """Determine tenant visibility scope for a matched corpus manuscript."""
+    if candidate.status == ManuscriptStatus.PUBLISHED:
+        return PlagiarismSourceScope.PUBLISHED_REPOSITORY
+    if candidate.journal_id == target_journal_id:
+        return PlagiarismSourceScope.SAME_JOURNAL
+    return PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED
+
+
+def _project_matched_sources(
+    *,
+    target_manuscript: Manuscript,
+    metadata_by_id: Mapping[int, _CorpusEntryMetadata],
+    provider_matches: Sequence[PlagiarismSourceMatch],
+) -> tuple[list[dict[str, object]], bool, float]:
+    """Enforce multi-tenant privacy masking and double-submission rules in the service layer.
+
+    Applies identically regardless of which PlagiarismProvider implementation was injected.
+    """
+    projected: list[tuple[float, str, int, str, dict[str, object]]] = []
+    potential_double_submission = False
+    max_match_score = 0.0
+
+    for match in provider_matches:
+        if match.document_id == target_manuscript.id:
+            continue
+        candidate = metadata_by_id.get(match.document_id)
+        if candidate is None:
+            continue
+
+        pair_score = round(max(0.0, min(100.0, float(match.similarity_score))), 2)
+        if pair_score > max_match_score:
+            max_match_score = pair_score
+
+        scope = _classify_source_scope(
+            target_journal_id=target_manuscript.journal_id,
+            candidate=candidate,
+        )
+        is_double_submission_trigger = (
+            scope == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED
+            and pair_score >= DOUBLE_SUBMISSION_THRESHOLD
+        )
+        if is_double_submission_trigger:
+            potential_double_submission = True
+
+        if pair_score < MIN_REPORTED_SOURCE_SCORE and not is_double_submission_trigger:
+            continue
+
+        if scope == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED:
+            entry: dict[str, object] = {
+                "source_scope": scope.value,
+                "matched_manuscript_id": None,
+                "matched_version_number": None,
+                "journal_id": None,
+                "title": CONFIDENTIAL_CROSS_JOURNAL_TITLE,
+                "similarity_score": pair_score,
+                "matched_excerpts": [],
+            }
+            sort_id = 0
+            sort_title = CONFIDENTIAL_CROSS_JOURNAL_TITLE
+        else:
+            entry = {
+                "source_scope": scope.value,
+                "matched_manuscript_id": candidate.manuscript_id,
+                "matched_version_number": candidate.version_number,
+                "journal_id": candidate.journal_id,
+                "title": candidate.title,
+                "similarity_score": pair_score,
+                "matched_excerpts": list(match.matched_excerpts),
+            }
+            sort_id = candidate.manuscript_id
+            sort_title = candidate.title
+
+        projected.append((pair_score, scope.value, sort_id, sort_title, entry))
+
+    projected.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+
+    selected = [item[4] for item in projected[:MAX_REPORTED_SOURCES]]
+    # Ensure any cross-journal double-submission trigger is never dropped by top-N truncation.
+    if len(projected) > MAX_REPORTED_SOURCES:
+        for pair_score, scope_value, _, _, entry in projected[MAX_REPORTED_SOURCES:]:
+            if (
+                scope_value == PlagiarismSourceScope.CROSS_JOURNAL_UNPUBLISHED.value
+                and pair_score >= DOUBLE_SUBMISSION_THRESHOLD
+            ):
+                selected.append(entry)
+
+    return selected, potential_double_submission, max_match_score
 
 
 def serialize_plagiarism_report(report: PlagiarismReport) -> PlagiarismReportResponse:
@@ -165,36 +301,41 @@ def run_plagiarism_check(
         )
 
     target_text = build_manuscript_comparison_text(manuscript, version)
-    corpus = _load_comparison_corpus(db, exclude_manuscript_id=manuscript.id)
-
-    active_provider = provider or LocalPlagiarismProvider()
-    result = active_provider.check_similarity(
-        target_manuscript_id=manuscript.id,
-        target_journal_id=manuscript.journal_id,
-        target_text=target_text,
-        corpus=corpus,
+    adapter_docs, metadata_by_id = _load_comparison_corpus(
+        db,
+        exclude_manuscript_id=manuscript.id,
     )
 
-    serialized_sources = [
-        {
-            "source_scope": src.source_scope.value,
-            "matched_manuscript_id": src.matched_manuscript_id,
-            "matched_version_number": src.matched_version_number,
-            "journal_id": src.journal_id,
-            "title": src.title,
-            "similarity_score": src.similarity_score,
-            "matched_excerpts": list(src.matched_excerpts),
-        }
-        for src in result.matched_sources
-    ]
+    active_provider = provider or LocalPlagiarismProvider()
+    provider_result = active_provider.check_similarity(
+        target_document_id=manuscript.id,
+        target_text=target_text,
+        corpus=adapter_docs,
+    )
+
+    serialized_sources, potential_double_submission, max_match_score = (
+        _project_matched_sources(
+            target_manuscript=manuscript,
+            metadata_by_id=metadata_by_id,
+            provider_matches=provider_result.matches,
+        )
+    )
+
+    if not adapter_docs:
+        overall_score = 0.0
+    else:
+        raw_overall = max(float(provider_result.similarity_score), max_match_score)
+        overall_score = round(max(0.0, min(100.0, raw_overall)), 2)
+
+    status = classify_similarity_status(overall_score)
 
     report = PlagiarismReport(
         manuscript_id=manuscript.id,
         manuscript_version_id=version.id,
         version_number=version.version_number,
-        similarity_score=result.similarity_score,
-        status=result.status.value,
-        potential_double_submission=result.potential_double_submission,
+        similarity_score=overall_score,
+        status=status.value,
+        potential_double_submission=potential_double_submission,
         matched_sources_json=json.dumps(serialized_sources, ensure_ascii=False),
         checked_by_id=current_user.id,
     )

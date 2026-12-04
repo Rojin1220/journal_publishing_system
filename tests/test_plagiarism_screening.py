@@ -1,6 +1,6 @@
 """HTTP API tests for local plagiarism screening, multi-tenant privacy, RBAC/COI, and acceptance gate."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import io
 from typing import Any
 
@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from sqlalchemy.orm import Session
 
-from app.adapters.similarity import rank_candidates_by_tfidf
+from app.adapters.plagiarism import (
+    PlagiarismCheckResult,
+    PlagiarismCorpusDocument,
+    PlagiarismProvider,
+    PlagiarismSourceMatch,
+)
+from app.api.deps import get_plagiarism_provider
 from app.models.manuscript import Manuscript, ManuscriptStatus
 
 
@@ -618,8 +624,6 @@ def test_cross_journal_unpublished_masking_and_double_submission_detection(
         pdf_bytes=_pdf_with_text(_MODERATE_OVERLAP_PROSE),
         submit=True,
     )
-    # Remove ms_a_double from Journal A? Keep it or note that ms_a_double is in same_journal;
-    # let's check cross_journal_unpublished entry directly!
     resp_mod = client.post(
         f"/api/v1/manuscripts/{ms_a_moderate['id']}/versions/1/plagiarism-checks",
         headers=chief_a_headers,
@@ -794,16 +798,19 @@ def test_acceptance_quality_gate_for_plagiarism_missing_high_clean_flagged_and_o
     )
 
     chief = register_user(email="chief.pg@uni.edu")
+    coi_chief = register_user(email="coi.chief.pg@uni.edu")
     editor = register_user(email="editor.pg@uni.edu")
     reviewer = register_user(email="reviewer.pg@uni.edu")
     author = register_user(email="author.pg@uni.edu")
     src_author = register_user(email="src.pg@uni.edu")
 
     _assign_role(client, admin_headers, journal_id=journal["id"], user_id=chief["id"], role="chief_editor")
+    _assign_role(client, admin_headers, journal_id=journal["id"], user_id=coi_chief["id"], role="chief_editor")
     _assign_role(client, admin_headers, journal_id=journal["id"], user_id=editor["id"], role="handling_editor")
     _assign_role(client, admin_headers, journal_id=journal["id"], user_id=reviewer["id"], role="reviewer")
 
     chief_headers = auth_headers_for(email=chief["email"])
+    coi_chief_headers = auth_headers_for(email=coi_chief["email"])
     editor_headers = auth_headers_for(email=editor["email"])
     reviewer_headers = auth_headers_for(email=reviewer["email"])
     author_headers = auth_headers_for(email=author["email"])
@@ -821,7 +828,12 @@ def test_acceptance_quality_gate_for_plagiarism_missing_high_clean_flagged_and_o
         submit=True,
     )
 
-    def _prepare_reviewed_ms(title: str, prose: str) -> dict[str, Any]:
+    def _prepare_reviewed_ms(
+        title: str,
+        prose: str,
+        *,
+        co_authors: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         ms = _create_and_upload_manuscript(
             client,
             journal_id=journal["id"],
@@ -830,6 +842,7 @@ def test_acceptance_quality_gate_for_plagiarism_missing_high_clean_flagged_and_o
             abstract="Abstract for acceptance gate test.",
             keywords=["test"],
             pdf_bytes=_pdf_with_text(prose),
+            co_authors=co_authors,
             submit=True,
         )
         assert (
@@ -857,7 +870,17 @@ def test_acceptance_quality_gate_for_plagiarism_missing_high_clean_flagged_and_o
         return ms
 
     # --- Scenario A: Missing report blocks accept (409), Chief Editor override succeeds & audits ---
-    ms_missing = _prepare_reviewed_ms("Unchecked Manuscript", _UNRELATED_PROSE)
+    ms_missing = _prepare_reviewed_ms(
+        "Unchecked Manuscript",
+        _UNRELATED_PROSE,
+        co_authors=[
+            {
+                "full_name": "Conflicted Chief Co-Author",
+                "email": coi_chief["email"],
+                "is_corresponding": False,
+            }
+        ],
+    )
 
     blocked_missing = client.post(
         f"/api/v1/manuscripts/{ms_missing['id']}/decisions",
@@ -884,6 +907,19 @@ def test_acceptance_quality_gate_for_plagiarism_missing_high_clean_flagged_and_o
     )
     assert he_override.status_code == 403
     assert he_override.json()["code"] == "quality_gate_override_forbidden"
+
+    # Self-COI recused Chief Editor cannot override plagiarism quality gate -> 403
+    coi_chief_override = client.post(
+        f"/api/v1/manuscripts/{ms_missing['id']}/decisions",
+        headers=coi_chief_headers,
+        json={
+            "decision": "accept",
+            "decision_letter": "Conflicted chief trying to override own co-authored paper.",
+            "override_reason": "Self-COI override attempt.",
+        },
+    )
+    assert coi_chief_override.status_code == 403
+    assert coi_chief_override.json()["code"] == "editorial_permission_required"
 
     # Chief Editor without override_reason -> still 409
     chief_missing_no_override = client.post(
@@ -1033,15 +1069,198 @@ def test_acceptance_quality_gate_for_plagiarism_missing_high_clean_flagged_and_o
     assert accepted_flagged.json()["override_reason"] is None
 
 
-def test_reusable_tfidf_ranking_helper_for_downstream_matching() -> None:
-    """Verify the shared stdlib TF-IDF helper deterministically ranks topical matches for 10a."""
-    query = "Byzantine fault tolerant distributed consensus protocols and quorum intersection"
-    candidates = [
-        ("journal-bio", "clinical genomics bioinformatics sequencing proteomics datasets"),
-        ("journal-cs", "distributed systems fault tolerance consensus protocols software architecture"),
-        ("journal-art", "medieval botanical manuscripts pigment spectroscopy paleography"),
+def test_corpus_compares_only_latest_version_of_other_manuscripts(
+    client: TestClient,
+    admin_headers: dict[str, str],
+    register_user: Callable[..., dict[str, Any]],
+    auth_headers_for: Callable[..., dict[str, str]],
+) -> None:
+    """Superseded historical versions (v1) of other manuscripts must be ignored once v2 exists."""
+    journal = _create_journal(client, admin_headers, title="Latest Version Corpus Journal", slug="latest-ver-j")
+    chief = register_user(email="chief.lv@uni.edu")
+    author_other = register_user(email="author.other.lv@uni.edu")
+    author_target = register_user(email="author.target.lv@uni.edu")
+
+    _assign_role(client, admin_headers, journal_id=journal["id"], user_id=chief["id"], role="chief_editor")
+    chief_headers = auth_headers_for(email=chief["email"])
+    author_other_headers = auth_headers_for(email=author_other["email"])
+    author_target_headers = auth_headers_for(email=author_target["email"])
+
+    # Corpus manuscript starts at v1 with _CORPUS_SOURCE_PROSE, then revises to v2 with _DISTINCT_CLEAN_PROSE
+    other_ms = _create_and_upload_manuscript(
+        client,
+        journal_id=journal["id"],
+        author_headers=author_other_headers,
+        title="Revised Corpus Manuscript",
+        abstract="Revised manuscript replacing earlier text.",
+        keywords=["revision"],
+        pdf_bytes=_pdf_with_text(_CORPUS_SOURCE_PROSE),
+        submit=True,
+    )
+    assert client.post(f"/api/v1/manuscripts/{other_ms['id']}/advance-to-review", headers=chief_headers).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/manuscripts/{other_ms['id']}/decisions",
+            headers=chief_headers,
+            json={"decision": "major_revision", "decision_letter": "Rewrite completely."},
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/api/v1/manuscripts/{other_ms['id']}/versions",
+            headers=author_other_headers,
+            files={"file": ("other_v2.pdf", _pdf_with_text(_DISTINCT_CLEAN_PROSE), "application/pdf")},
+        ).status_code
+        == 201
+    )
+    assert client.post(f"/api/v1/manuscripts/{other_ms['id']}/resubmit", headers=author_other_headers).status_code == 200
+
+    # Target matching ONLY the superseded v1 prose must be clean (v1 is ignored!)
+    target_matching_stale_v1 = _create_and_upload_manuscript(
+        client,
+        journal_id=journal["id"],
+        author_headers=author_target_headers,
+        title="Matches Stale V1 Only",
+        abstract="Unrelated metadata.",
+        keywords=["stale"],
+        pdf_bytes=_pdf_with_text(_CORPUS_SOURCE_PROSE),
+        submit=True,
+    )
+    stale_report = client.post(
+        f"/api/v1/manuscripts/{target_matching_stale_v1['id']}/versions/1/plagiarism-checks",
+        headers=chief_headers,
+    )
+    assert stale_report.status_code == 201, stale_report.text
+    assert stale_report.json()["status"] == "clean"
+    assert stale_report.json()["similarity_score"] < 15.0
+
+    # Target matching the latest v2 prose must match other_ms at matched_version_number == 2
+    target_matching_latest_v2 = _create_and_upload_manuscript(
+        client,
+        journal_id=journal["id"],
+        author_headers=author_target_headers,
+        title="Matches Latest V2",
+        abstract="Hydrothermal manuscript.",
+        keywords=["hydrothermal"],
+        pdf_bytes=_pdf_with_text(_DISTINCT_CLEAN_PROSE),
+        submit=True,
+    )
+    latest_report = client.post(
+        f"/api/v1/manuscripts/{target_matching_latest_v2['id']}/versions/1/plagiarism-checks",
+        headers=chief_headers,
+    )
+    assert latest_report.status_code == 201, latest_report.text
+    latest_data = latest_report.json()
+    assert latest_data["status"] == "high_similarity"
+    assert latest_data["similarity_score"] >= 90.0
+    assert latest_data["matched_sources"][0]["matched_manuscript_id"] == other_ms["id"]
+    assert latest_data["matched_sources"][0]["matched_version_number"] == 2
+
+
+def test_service_layer_enforces_exact_thresholds_and_privacy_for_any_provider_and_short_fallback(
+    client: TestClient,
+    admin_headers: dict[str, str],
+    register_user: Callable[..., dict[str, Any]],
+    auth_headers_for: Callable[..., dict[str, str]],
+) -> None:
+    """Verify exact 15.0 / 30.0 thresholds, service-enforced masking on custom providers, and <5-word fallback."""
+    journal_a = _create_journal(client, admin_headers, title="Boundary Journal A", slug="boundary-j-a")
+    journal_b = _create_journal(client, admin_headers, title="Boundary Journal B", slug="boundary-j-b")
+
+    chief_a = register_user(email="chief.bnd.a@uni.edu")
+    author = register_user(email="author.bnd@uni.edu")
+    _assign_role(client, admin_headers, journal_id=journal_a["id"], user_id=chief_a["id"], role="chief_editor")
+    chief_a_headers = auth_headers_for(email=chief_a["email"])
+    author_headers = auth_headers_for(email=author["email"])
+
+    ms_b = _create_and_upload_manuscript(
+        client,
+        journal_id=journal_b["id"],
+        author_headers=author_headers,
+        title="TOP_SECRET_CROSS_JOURNAL_TITLE",
+        abstract="Quantum transmon lattice calibration across cryogenic resonators.",
+        keywords=["quantum", "transmon"],
+        pdf_bytes=_blank_pdf(),
+        submit=True,
+    )
+    # Short (< 5 words total) metadata fallback on target manuscript
+    ms_a = _create_and_upload_manuscript(
+        client,
+        journal_id=journal_a["id"],
+        author_headers=author_headers,
+        title="Quantum",
+        abstract="Transmon",
+        keywords=["lattice"],
+        pdf_bytes=_blank_pdf(),
+        submit=True,
+    )
+
+    # 1. Default LocalPlagiarismProvider with <5-word target uses pure TF-IDF fallback (not 40% penalized)
+    short_resp = client.post(
+        f"/api/v1/manuscripts/{ms_a['id']}/versions/1/plagiarism-checks",
+        headers=chief_a_headers,
+    )
+    assert short_resp.status_code == 201, short_resp.text
+    assert short_resp.json()["similarity_score"] >= 35.0
+    assert short_resp.json()["potential_double_submission"] is True
+
+    # 2. Swapped PlagiarismProvider returning raw excerpts must still be strictly masked by plagiarism_service
+    class _FixedScoreProvider(PlagiarismProvider):
+        def __init__(self, fixed_score: float) -> None:
+            self.fixed_score = fixed_score
+
+        def check_similarity(
+            self,
+            *,
+            target_document_id: int,
+            target_text: str,
+            corpus: Sequence[PlagiarismCorpusDocument],
+        ) -> PlagiarismCheckResult:
+            _ = (target_document_id, target_text)
+            return PlagiarismCheckResult(
+                similarity_score=self.fixed_score,
+                matches=[
+                    PlagiarismSourceMatch(
+                        document_id=doc.document_id,
+                        similarity_score=self.fixed_score,
+                        matched_excerpts=["RAW_CONFIDENTIAL_EXCERPT_MUST_BE_MASKED"],
+                    )
+                    for doc in corpus
+                ],
+            )
+
+    expected_cases = [
+        (14.99, "clean", False),
+        (15.0, "flagged", False),
+        (29.99, "flagged", False),
+        (30.0, "high_similarity", True),
     ]
-    ranked = rank_candidates_by_tfidf(query, candidates)
-    assert [m.candidate_id for m in ranked][0] == "journal-cs"
-    assert ranked[0].similarity_percent > ranked[1].similarity_percent
-    assert "consensus" in ranked[0].matched_terms
+    app = client.app
+    try:
+        for score, expected_status, expected_double in expected_cases:
+            app.dependency_overrides[get_plagiarism_provider] = (
+                lambda s=score: _FixedScoreProvider(s)
+            )
+            resp = client.post(
+                f"/api/v1/manuscripts/{ms_a['id']}/versions/1/plagiarism-checks",
+                headers=chief_a_headers,
+            )
+            assert resp.status_code == 201, resp.text
+            body = resp.json()
+            assert body["similarity_score"] == score
+            assert body["status"] == expected_status
+            assert body["potential_double_submission"] is expected_double
+            assert len(body["matched_sources"]) == 1
+            src = body["matched_sources"][0]
+            assert src["source_scope"] == "cross_journal_unpublished"
+            assert src["matched_manuscript_id"] is None
+            assert src["matched_version_number"] is None
+            assert src["journal_id"] is None
+            assert src["title"] == "Confidential manuscript in another journal"
+            assert src["matched_excerpts"] == []
+            assert "RAW_CONFIDENTIAL_EXCERPT_MUST_BE_MASKED" not in resp.text
+            assert "TOP_SECRET_CROSS_JOURNAL_TITLE" not in resp.text
+            assert f'"matched_manuscript_id":{ms_b["id"]}' not in resp.text.replace(" ", "")
+    finally:
+        app.dependency_overrides.pop(get_plagiarism_provider, None)

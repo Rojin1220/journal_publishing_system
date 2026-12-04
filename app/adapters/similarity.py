@@ -7,7 +7,6 @@ can reuse the exact same tokenization, smooth IDF weighting, and cosine similari
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 import math
 import re
 from typing import TypeVar
@@ -153,16 +152,6 @@ ENGLISH_STOPWORDS: frozenset[str] = frozenset(
         "yourselves",
     }
 )
-
-
-@dataclass(frozen=True)
-class TfidfMatch:
-    """Deterministic TF-IDF similarity result for a single ranked candidate document."""
-
-    candidate_id: str
-    cosine_score: float
-    similarity_percent: float
-    matched_terms: list[str]
 
 
 def tokenize_raw_words(text: str) -> list[str]:
@@ -370,49 +359,3 @@ def extract_matched_excerpts(
 
     sentence_hits.sort(key=lambda item: (-item[0], item[1]))
     return [item[2] for item in sentence_hits[:max_excerpts]]
-
-
-def rank_candidates_by_tfidf(
-    query_text: str,
-    candidates: Sequence[tuple[str, str]],
-    *,
-    top_terms: int = 5,
-) -> list[TfidfMatch]:
-    """Rank candidate texts against query_text using deterministic smooth TF-IDF cosine similarity.
-
-    Reusable foundation for journal recommendation, editor recommendation, and reviewer matching.
-    """
-    if not candidates:
-        return []
-
-    query_tokens = tokenize_words(query_text, remove_stopwords=True)
-    candidate_tokens_list = [
-        tokenize_words(candidate_text, remove_stopwords=True)
-        for _, candidate_text in candidates
-    ]
-
-    idf = compute_idf([query_tokens, *candidate_tokens_list])
-    query_vec = build_tfidf_vector(query_tokens, idf)
-
-    results: list[TfidfMatch] = []
-    for (candidate_id, _), cand_tokens in zip(candidates, candidate_tokens_list, strict=True):
-        cand_vec = build_tfidf_vector(cand_tokens, idf)
-        score = cosine_similarity(query_vec, cand_vec)
-        shared_weights = [
-            (query_vec[term] * cand_vec[term], term)
-            for term in query_vec
-            if term in cand_vec
-        ]
-        shared_weights.sort(key=lambda item: (-item[0], item[1]))
-        matched_terms = [term for _, term in shared_weights[:top_terms]]
-        results.append(
-            TfidfMatch(
-                candidate_id=candidate_id,
-                cosine_score=score,
-                similarity_percent=round(score * 100.0, 2),
-                matched_terms=matched_terms,
-            )
-        )
-
-    results.sort(key=lambda item: (-item.cosine_score, item.candidate_id))
-    return results
