@@ -48,7 +48,10 @@ Server-side identity-masking policy enforced on API responses based on `JournalW
 A formal editorial outcome (`accept`, `minor_revision`, `major_revision`, `reject`) recorded once per `(manuscript_id, review_round)` with a `decision_letter` and optional `override_reason`. Drives the workflow transition out of `under_review` to `accepted`, `revision_requested`, or `rejected`.
 
 ### Quality Gate & Chief Editor Override
-Automated policy checks enforced when issuing an `accept` decision (such as `min_reviewers` completed reviews in the current round, and plagiarism screening when enabled). A `handling_editor` cannot bypass a failed gate (`409 Conflict` / `403 Forbidden`); a `chief_editor` (or `System Admin`) may explicitly override it by supplying a non-empty `override_reason` that is permanently audited on both the `EditorialDecision` and `ManuscriptStatusHistory`.
+Automated policy checks enforced when issuing an `accept` decision (such as `min_reviewers` completed reviews in the current round, and `require_plagiarism_check` on the latest manuscript version when enabled). A `handling_editor` cannot bypass a failed gate (`409 Conflict` / `403 Forbidden`); a non-conflicted `chief_editor` (or `System Admin`) may explicitly override it by supplying a non-empty `override_reason` that is permanently audited on both the `EditorialDecision` and `ManuscriptStatusHistory`.
+
+### PlagiarismReport
+A persisted historical text-similarity screening record attached to a specific `ManuscriptVersion`, produced by a pluggable `PlagiarismProvider` (defaulting to the zero-cost pure-Python TF-IDF + 5-gram shingle `LocalPlagiarismProvider`). Classifies `similarity_score` (`0.0–100.0`) into `clean` (`< 15.0`), `flagged` (`15.0 <= score < 30.0`), or `high_similarity` (`>= 30.0`), preserves multi-tenant confidentiality by masking `cross_journal_unpublished` matches while flagging `potential_double_submission` when cross-journal similarity is `>= 30.0`, and feeds the journal's `require_plagiarism_check` acceptance quality gate.
 
 ### DOI (Digital Object Identifier)
 A persistent, unique citation identifier minted automatically upon article publication in the format `{journal.doi_prefix}/{journal.slug}.{year}.{manuscript.id}`.

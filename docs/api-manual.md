@@ -50,8 +50,8 @@ Every `4xx` and `5xx` response returns the same JSON envelope:
 | --- | --- | --- |
 | `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required`, `invalid_email_template_event_type` | Business precondition failed on input |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token` | Missing, expired, or invalid JWT |
-| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden`, `manuscript_version_access_forbidden`, `notification_access_forbidden` | Authenticated user lacks required role, ownership, or round-scoped access (or is recused due to Self-COI) |
-| `404` | `not_found`, `manuscript_not_found`, `journal_not_found`, `notification_not_found` | Resource does not exist |
+| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden`, `manuscript_version_access_forbidden`, `notification_access_forbidden`, `plagiarism_access_forbidden` | Authenticated user lacks required role, ownership, or round-scoped access (or is recused due to Self-COI) |
+| `404` | `not_found`, `manuscript_not_found`, `manuscript_version_not_found`, `journal_not_found`, `notification_not_found`, `plagiarism_report_not_found` | Resource does not exist |
 | `409` | `conflict`, `invalid_status_transition`, `editor_conflict_of_interest`, `reviewer_conflict_of_interest`, `duplicate_review_invitation`, `invitation_not_cancellable`, `quality_gate_not_met` | State conflict, duplicate, COI, or quality gate failure |
 | `413` | `file_too_large` | Uploaded PDF exceeds `MAX_UPLOAD_SIZE_BYTES` (20 MB) |
 | `415` | `invalid_file_type` | Uploaded file is not `application/pdf` |
@@ -116,6 +116,7 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 | `GET /notifications`, `POST /notifications/{id}/read`, `POST /notifications/read-all` | No | Yes (own) | Yes (own) | Yes (own) | Yes (own) | Yes (own) |
 | `GET /admin/email-logs` | No | No | No | No | No | Yes |
 | `GET/PUT /journals/{id}/email-templates` | No | No | No | No | Yes | Yes |
+| `POST /manuscripts/{id}/versions/{v}/plagiarism-checks`, `GET /manuscripts/{id}/plagiarism-reports`, `GET /plagiarism-reports/{id}` | No | No | No | Yes (non-COI) | Yes (non-COI) | Yes |
 
 ### Additional Integration Contracts (Sprint 2 P0)
 
@@ -145,6 +146,19 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 - **Per-Journal Email Templates (15-Template Catalog):**
   - `GET /api/v1/journals/{journal_id}/email-templates` (journal `chief_editor` or System Admin; `403` otherwise) returns all 15 effective templates (the 10 active Sprint 2 events plus 5 forward-compatible automation/publishing keys: `editor_invited`, `editor_reminder`, `reviewer_reminder`, `author_revision_reminder`, `manuscript_published`), each indicating `customized` vs default and supported placeholders.
   - `PUT /api/v1/journals/{journal_id}/email-templates/{event_type}` (journal `chief_editor` or System Admin; `403` otherwise) validates `event_type` against the 15-event catalog (`400 invalid_email_template_event_type` for unknown keys), enforces single-line subjects without `\r`/`\n`, and upserts `subject_template`, `body_template`, and `is_active` (setting `is_active=false` pauses outgoing emails for that event in that journal while keeping in-app notifications active). Unknown or malformed `{placeholders}` are safely left intact without raising formatting errors.
+
+### Local Plagiarism Screening, Double-Submission Detection & Acceptance Quality Gate (09)
+
+- **Pluggable `PlagiarismProvider` & Deterministic Stdlib Engine:** Default `LocalPlagiarismProvider` (backed by the reusable pure-Python TF-IDF cosine + word 5-gram shingle Jaccard module in `app/adapters/similarity.py`) scores a target manuscript version's `extracted_text` (automatically falling back to `title + abstract + keywords` when extracted PDF text is empty or sparse) against the latest version of every other non-`draft` manuscript on the platform, strictly excluding all versions of the same manuscript.
+- **Status Thresholds & Multi-Tenant Confidentiality:**
+  - `similarity_score` (`0.0–100.0`) classifies reports into `clean` (`< 15.0`), `flagged` (`15.0 <= score < 30.0`), and `high_similarity` (`>= 30.0`).
+  - Matches in `same_journal` or `published_repository` (`status == "published"`) include `{source_scope, matched_manuscript_id, matched_version_number, journal_id, title, similarity_score, matched_excerpts}` with zero author PII.
+  - Matches against an unpublished manuscript in a different journal (`source_scope == "cross_journal_unpublished"`) strictly mask cross-tenant metadata (`matched_manuscript_id: null`, `matched_version_number: null`, `journal_id: null`, `title: "Confidential manuscript in another journal"`, `matched_excerpts: []`) while reporting `similarity_score` and setting `potential_double_submission: true` whenever cross-journal similarity is `>= 30.0`.
+- **Plagiarism Screening Endpoints (Assigned Handling Editor, Non-COI Chief Editor, or System Admin; `403 plagiarism_access_forbidden` otherwise):**
+  - `POST /api/v1/manuscripts/{manuscript_id}/versions/{version_number}/plagiarism-checks`: Triggers a new check, persists a new historical `PlagiarismReport` (re-runs preserve prior history), and returns `201 Created`.
+  - `GET /api/v1/manuscripts/{manuscript_id}/plagiarism-reports?version_number=<optional>`: Returns newest-first report history for the manuscript (optionally filtered by version).
+  - `GET /api/v1/plagiarism-reports/{report_id}`: Returns the full report detail including `matched_sources` and `potential_double_submission`.
+- **Acceptance Quality Gate (`require_plagiarism_check=true`):** When a journal enables `require_plagiarism_check` and an editor issues `decision="accept"`, acceptance is blocked with `409 Conflict` (`code: "quality_gate_not_met"`) if the manuscript's latest version (`current_version_number`) has no completed plagiarism report (`reason: "plagiarism_report_missing"`) OR if its latest report has status `high_similarity` (`reason: "high_similarity_detected"`). `clean` and `flagged` reports pass without override; a non-COI Chief Editor or System Admin may override either violation via `override_reason` (audited on both `EditorialDecision` and `ManuscriptStatusHistory`).
 
 ---
 

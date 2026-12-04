@@ -11,6 +11,7 @@ from app.api.v1 import (
     journals,
     manuscripts,
     notifications,
+    plagiarism,
     reviews,
     users,
 )
@@ -23,6 +24,7 @@ api_router.include_router(admin_journals.router)
 api_router.include_router(admin_email_logs.router)
 api_router.include_router(journals.router)
 api_router.include_router(manuscripts.router)
+api_router.include_router(plagiarism.router)
 api_router.include_router(reviews.router)
 api_router.include_router(decisions.router)
 api_router.include_router(notifications.router)

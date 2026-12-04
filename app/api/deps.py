@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.adapters.email import DatabaseEmailAdapter, EmailAdapter, SmtpEmailAdapter
+from app.adapters.plagiarism import LocalPlagiarismProvider, PlagiarismProvider
 from app.adapters.storage import LocalFilesystemStorageAdapter, StorageAdapter
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
@@ -119,3 +120,8 @@ def get_email_adapter(
     if settings.smtp_host and settings.smtp_host.strip():
         return SmtpEmailAdapter(settings=settings)
     return DatabaseEmailAdapter()
+
+
+def get_plagiarism_provider() -> PlagiarismProvider:
+    """Return the configured plagiarism screening provider (pure-Python local engine by default)."""
+    return LocalPlagiarismProvider()

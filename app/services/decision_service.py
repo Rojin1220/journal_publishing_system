@@ -10,6 +10,7 @@ from app.core.errors import BadRequestError, ConflictError, ForbiddenError
 from app.models.decision import EditorialDecision, EditorialDecisionType
 from app.models.journal import JournalWorkflowConfig
 from app.models.manuscript import Manuscript, ManuscriptStatus
+from app.models.plagiarism import PlagiarismStatus
 from app.models.review import Review
 from app.models.user import User
 from app.schemas.decision import EditorialDecisionCreateRequest
@@ -17,6 +18,7 @@ from app.services import (
     journal_service,
     manuscript_service,
     notification_service,
+    plagiarism_service,
     workflow_service,
 )
 
@@ -42,8 +44,35 @@ def _check_plagiarism_gate(
     manuscript: Manuscript,
     config: JournalWorkflowConfig,
 ) -> dict[str, Any] | None:
-    """Extension hook for the plagiarism-screening quality gate (Week 2)."""
-    _ = (db, manuscript, config)
+    """Enforce the journal's plagiarism-screening acceptance gate when enabled."""
+    if not config.require_plagiarism_check:
+        return None
+
+    latest_report = plagiarism_service.get_latest_plagiarism_report_for_version(
+        db,
+        manuscript_id=manuscript.id,
+        version_number=manuscript.current_version_number,
+    )
+    if latest_report is None:
+        return {
+            "gate": "plagiarism_check",
+            "reason": "plagiarism_report_missing",
+            "version_number": manuscript.current_version_number,
+            "report_id": None,
+            "status": None,
+            "similarity_score": None,
+        }
+
+    if latest_report.status == PlagiarismStatus.HIGH_SIMILARITY.value:
+        return {
+            "gate": "plagiarism_check",
+            "reason": "high_similarity_detected",
+            "version_number": manuscript.current_version_number,
+            "report_id": latest_report.id,
+            "status": latest_report.status,
+            "similarity_score": latest_report.similarity_score,
+        }
+
     return None
 
 

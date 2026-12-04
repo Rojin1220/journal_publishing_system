@@ -24,6 +24,7 @@ from app.models.user import User
 
 if TYPE_CHECKING:
     from app.models.decision import EditorialDecision
+    from app.models.plagiarism import PlagiarismReport
     from app.models.review import Review, ReviewInvitation
 
 
@@ -165,6 +166,12 @@ class Manuscript(Base):
         back_populates="manuscript",
         cascade="all, delete-orphan",
         order_by="EditorialDecision.review_round.asc()",
+    )
+    plagiarism_reports: Mapped[list["PlagiarismReport"]] = relationship(
+        "PlagiarismReport",
+        back_populates="manuscript",
+        cascade="all, delete-orphan",
+        order_by="PlagiarismReport.created_at.desc(), PlagiarismReport.id.desc()",
     )
 
 

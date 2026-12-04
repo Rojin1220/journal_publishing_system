@@ -24,6 +24,11 @@ from app.models.notification import (
     Notification,
     NotificationEventType,
 )
+from app.models.plagiarism import (
+    PlagiarismReport,
+    PlagiarismSourceScope,
+    PlagiarismStatus,
+)
 from app.models.review import (
     Review,
     ReviewInvitation,
@@ -52,6 +57,9 @@ __all__ = [
     "ManuscriptVersion",
     "Notification",
     "NotificationEventType",
+    "PlagiarismReport",
+    "PlagiarismSourceScope",
+    "PlagiarismStatus",
     "Review",
     "ReviewInvitation",
     "ReviewInvitationStatus",
