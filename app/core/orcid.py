@@ -6,13 +6,13 @@ _ORCID_URL_PREFIX_RE = re.compile(
     r"^https?://(?:www\.|sandbox\.)?orcid\.org/",
     re.IGNORECASE,
 )
-_ORCID_CANONICAL_RE = re.compile(r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
-_ORCID_COMPACT_RE = re.compile(r"^\d{15}[\dX]$")
+_ORCID_CANONICAL_RE = re.compile(r"^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$")
+_ORCID_COMPACT_RE = re.compile(r"^[0-9]{15}[0-9X]$")
 
 
 def compute_orcid_check_digit(base_digits: str) -> str:
-    """Compute the ISO/IEC 7064 Mod 11-2 check digit for the first 15 digits of an ORCID."""
-    if len(base_digits) != 15 or not base_digits.isdigit():
+    """Compute the ISO/IEC 7064 Mod 11-2 check digit for the first 15 ASCII digits of an ORCID."""
+    if len(base_digits) != 15 or not (base_digits.isascii() and base_digits.isdigit()):
         raise ValueError("ORCID base must consist of exactly 15 ASCII digits.")
 
     total = 0
@@ -37,7 +37,12 @@ def normalize_orcid(raw_value: str) -> str:
     if not cleaned:
         raise ValueError("ORCID cannot be empty.")
 
-    cleaned = _ORCID_URL_PREFIX_RE.sub("", cleaned).strip().rstrip("/").upper()
+    if _ORCID_URL_PREFIX_RE.match(cleaned):
+        cleaned = _ORCID_URL_PREFIX_RE.sub("", cleaned, count=1).strip()
+        if cleaned.endswith("/"):
+            cleaned = cleaned[:-1]
+
+    cleaned = cleaned.upper()
 
     if _ORCID_COMPACT_RE.match(cleaned):
         canonical = f"{cleaned[0:4]}-{cleaned[4:8]}-{cleaned[8:12]}-{cleaned[12:16]}"

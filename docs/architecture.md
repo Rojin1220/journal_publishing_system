@@ -13,21 +13,23 @@ flowchart TD
     Client["Frontend / QA / API Clients"] --> Router["API / Router Layer (app/api/v1/)<br/>FastAPI routes, Pydantic v2 schemas, JWT & RBAC deps"]
     Router --> Service["Service Layer (app/services/)<br/>Workflow state machine, anonymity projection, quality gates, COI checks"]
     Service --> Models["Data / ORM Layer (app/models/ + alembic/)<br/>SQLAlchemy 2.0 entities, FK & unique constraints, migrations"]
-    Service --> Adapters["Adapter Layer (app/adapters/)<br/>Swappable interfaces: StorageAdapter (and Email/Plagiarism/ORCID in Weeks 2-3)"]
+    Service --> Adapters["Adapter Layer (app/adapters/)<br/>Swappable interfaces: StorageAdapter, EmailAdapter, PlagiarismProvider (+ ORCID)"]
     Models --> DB[("SQLite (default) or PostgreSQL<br/>via DATABASE_URL")]
     Adapters --> FS["Local Filesystem Storage (./storage)"]
+    Adapters --> Mail["Database Audit (default) or Optional SMTP"]
+    Adapters --> Sim["Pure-Python Similarity Core (TF-IDF + 5-gram Shingles)"]
 ```
 
-- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal RBAC dependencies, and structured JSON error envelopes. Never contains raw business rules.
-- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), role- and anonymity-aware DTO projection (`manuscript_service.py`, `review_service.py`), conflict-of-interest checks, and acceptance quality gates (`decision_service.py`).
+- **API / Router Layer (`app/api/v1/`, `app/api/deps.py`, `app/schemas/`):** Handles HTTP routing, request validation, pagination, Bearer JWT extraction, per-journal and cross-journal RBAC dependencies (`get_current_user`, `require_system_admin`, `require_chief_editor_or_admin`, `require_journal_roles`), adapter dependency factories (`get_storage_adapter`, `get_email_adapter`, `get_plagiarism_provider`), and structured JSON error envelopes. Never contains raw business rules. Application startup (`app/main.py` + `app/core/config.py`) also enforces a fail-fast production JWT secret guard when `ENVIRONMENT=production`.
+- **Service Layer (`app/services/`):** Owns all business invariants — centralized state-machine transitions (`workflow_service.py`), active-user guards and minimal-projection directory search (`user_service.py`, `journal_service.py`), editorial Self-COI recusal (`is_manuscript_author_or_coauthor` + `has_editorial_access`), round-scoped reviewer version access, role- and anonymity-aware DTO/filename projection (`manuscript_service.py`, `review_service.py`, `workflow_service.py`), review invitation cancellation, conflict-of-interest checks, acceptance quality gates including `min_reviewers` and `require_plagiarism_check` (`decision_service.py`), local plagiarism corpus construction and multi-tenant privacy enforcement (`plagiarism_service.py`), and COI-filtered workflow notifications, 15-template safe rendering, and email audit persistence (`notification_service.py`, `email_templates.py`).
 - **Data / ORM Layer (`app/models/`, `alembic/versions/`):** Declarative SQLAlchemy 2.0 models with explicit foreign keys, unique constraints, check constraints, and portable Alembic migrations.
-- **Adapter Layer (`app/adapters/`):** Abstract interfaces with zero-cost local defaults (`LocalFilesystemStorageAdapter`, plus upcoming `EmailAdapter`, `PlagiarismProvider`, and `OrcidClient`) cleanly overridable in `pytest` via FastAPI dependency overrides.
+- **Adapter Layer (`app/adapters/`):** Abstract interfaces with zero-cost local defaults (`LocalFilesystemStorageAdapter`, `DatabaseEmailAdapter` + optional `SmtpEmailAdapter`, `LocalPlagiarismProvider` backed by the reusable stdlib `similarity.py` core, plus upcoming `OrcidClient`) cleanly overridable in `pytest` via FastAPI dependency overrides.
 
 ---
 
 ## 2. Entity-Relationship Diagram (ERD)
 
-Matches the live Alembic schema through revision `0006_create_editorial_decisions`:
+Matches the live Alembic schema through revision `0008_create_plagiarism_reports`:
 
 ```mermaid
 erDiagram
@@ -167,9 +169,57 @@ erDiagram
         text override_reason
     }
 
+    notifications {
+        int id PK
+        int user_id FK
+        string event_type
+        string title
+        text body
+        string entity_type
+        int entity_id
+        bool is_read
+        datetime created_at
+    }
+
+    email_logs {
+        int id PK
+        string recipient_email
+        string subject
+        text body
+        string status
+        string provider
+        text error_message
+        datetime created_at
+    }
+
+    journal_email_templates {
+        int id PK
+        int journal_id FK
+        string event_type
+        string subject_template
+        text body_template
+        bool is_active
+        datetime updated_at
+    }
+
+    plagiarism_reports {
+        int id PK
+        int manuscript_id FK
+        int manuscript_version_id FK
+        int version_number
+        float similarity_score
+        string status
+        bool potential_double_submission
+        text matched_sources_json
+        int checked_by_id FK
+        datetime created_at
+    }
+
     journals ||--|| journal_workflow_configs : "has config"
     journals ||--o{ journal_memberships : "has members"
+    journals ||--o{ journal_email_templates : "customizes templates"
     users ||--o{ journal_memberships : "holds roles"
+    users ||--o{ notifications : "receives"
     journals ||--o{ manuscripts : "receives"
     users ||--o{ manuscripts : "submits / handles"
     manuscripts ||--o{ manuscript_authors : "has co-authors"
@@ -180,6 +230,9 @@ erDiagram
     review_invitations ||--o| reviews : "produces"
     manuscript_versions ||--o{ reviews : "evaluated on"
     manuscripts ||--o{ editorial_decisions : "has decisions"
+    manuscripts ||--o{ plagiarism_reports : "has similarity reports"
+    manuscript_versions ||--o{ plagiarism_reports : "screened by"
+    users ||--o{ plagiarism_reports : "checked by"
 ```
 
 ---
@@ -203,7 +256,7 @@ stateDiagram-v2
     desk_review --> withdrawn : author withdraws
 
     under_review --> revision_requested : decision minor_revision / major_revision
-    under_review --> accepted : decision accept (min_reviewers gate or Chief override)
+    under_review --> accepted : decision accept (min_reviewers + plagiarism gates or Chief override)
     under_review --> rejected : decision reject
     under_review --> withdrawn : author withdraws
 
@@ -235,16 +288,26 @@ sequenceDiagram
     participant DB as Relational DB
 
     Editor->>API: POST /manuscripts/{id}/invitations (reviewer_id)
-    API->>DB: Verify reviewer role, COI (not author/co-author), no duplicate
+    API->>DB: Verify non-conflicted editor access, reviewer role, COI (not author/co-author/calling/assigned editor), no duplicate
     API-->>Editor: 201 ReviewInvitation (status=pending)
+
+    opt Editor cancels open invitation before review submission
+        Editor->>API: POST /review-invitations/{inv_id}/cancel
+        API->>DB: Transition pending/accepted -> cancelled (revokes reviewer access)
+        API-->>Editor: 200 ReviewInvitation (status=cancelled)
+    end
 
     Reviewer->>API: POST /review-invitations/{inv_id}/accept
     API->>DB: Transition invitation pending -> accepted
     API-->>Reviewer: 200 ReviewInvitation (status=accepted)
 
-    Reviewer->>API: GET /manuscripts/{id}
-    API->>DB: Load manuscript + workflow_config (double_anonymous)
-    API-->>Reviewer: 200 ManuscriptResponse (submitter_id=null, co_authors=[])
+    Reviewer->>API: GET /manuscripts/{id} & GET /versions/{v}/download
+    API->>DB: Enforce round-scoped version access + workflow_config (double_anonymous)
+    API-->>Reviewer: 200 Masked ManuscriptResponse & PDF (filename="manuscript_{id}_v{v}.pdf")
+
+    Reviewer->>API: GET /manuscripts/{id}/status-history
+    API->>DB: Load status history + workflow_config (double_anonymous)
+    API-->>Reviewer: 200 [ManuscriptStatusHistoryResponse(changed_by_id=null, note=null)]
 
     Reviewer->>API: POST /review-invitations/{inv_id}/review (scores, comments_to_author, confidential_comments_to_editor)
     API->>DB: Persist Review & mark invitation completed

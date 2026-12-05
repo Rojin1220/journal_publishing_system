@@ -16,6 +16,19 @@ from app.models.manuscript import (
     ManuscriptStatusHistory,
     ManuscriptVersion,
 )
+from app.models.notification import (
+    EmailLog,
+    EmailLogStatus,
+    EmailProvider,
+    JournalEmailTemplate,
+    Notification,
+    NotificationEventType,
+)
+from app.models.plagiarism import (
+    PlagiarismReport,
+    PlagiarismSourceScope,
+    PlagiarismStatus,
+)
 from app.models.review import (
     Review,
     ReviewInvitation,
@@ -29,7 +42,11 @@ __all__ = [
     "Base",
     "EditorialDecision",
     "EditorialDecisionType",
+    "EmailLog",
+    "EmailLogStatus",
+    "EmailProvider",
     "Journal",
+    "JournalEmailTemplate",
     "JournalMembership",
     "JournalRole",
     "JournalWorkflowConfig",
@@ -38,6 +55,11 @@ __all__ = [
     "ManuscriptStatus",
     "ManuscriptStatusHistory",
     "ManuscriptVersion",
+    "Notification",
+    "NotificationEventType",
+    "PlagiarismReport",
+    "PlagiarismSourceScope",
+    "PlagiarismStatus",
     "Review",
     "ReviewInvitation",
     "ReviewInvitationStatus",

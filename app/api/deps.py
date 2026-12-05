@@ -6,6 +6,8 @@ from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.adapters.email import DatabaseEmailAdapter, EmailAdapter, SmtpEmailAdapter
+from app.adapters.plagiarism import LocalPlagiarismProvider, PlagiarismProvider
 from app.adapters.storage import LocalFilesystemStorageAdapter, StorageAdapter
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
@@ -61,6 +63,21 @@ def require_system_admin(current_user: User = Depends(get_current_user)) -> User
     return current_user
 
 
+def require_chief_editor_or_admin(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Ensure the authenticated user is a System Admin or Chief Editor of at least one active journal."""
+    if current_user.is_system_admin:
+        return current_user
+    if journal_service.is_chief_editor_of_any_active_journal(db, user=current_user):
+        return current_user
+    raise ForbiddenError(
+        "Chief Editor privileges in an active journal or System Administrator privileges are required.",
+        code="chief_editor_or_admin_required",
+    )
+
+
 def require_journal_roles(*allowed_roles: JournalRole) -> Callable[..., User]:
     """Dependency factory enforcing per-journal RBAC (System Admins are always permitted)."""
 
@@ -94,3 +111,17 @@ def get_storage_adapter(
 ) -> StorageAdapter:
     """Return the configured file storage adapter (local filesystem by default)."""
     return LocalFilesystemStorageAdapter(settings.storage_dir)
+
+
+def get_email_adapter(
+    settings: Settings = Depends(get_settings),
+) -> EmailAdapter:
+    """Return SmtpEmailAdapter when SMTP_HOST is configured, else DatabaseEmailAdapter."""
+    if settings.smtp_host and settings.smtp_host.strip():
+        return SmtpEmailAdapter(settings=settings)
+    return DatabaseEmailAdapter()
+
+
+def get_plagiarism_provider() -> PlagiarismProvider:
+    """Return the configured plagiarism screening provider (pure-Python local engine by default)."""
+    return LocalPlagiarismProvider()

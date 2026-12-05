@@ -3,7 +3,8 @@
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.adapters.email import EmailAdapter
+from app.api.deps import get_current_user, get_email_adapter
 from app.core.database import get_db
 from app.core.pagination import PaginatedResponse
 from app.models.review import ReviewInvitationStatus
@@ -31,6 +32,7 @@ def invite_reviewer(
     payload: ReviewInvitationCreateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ReviewInvitationResponse:
     """Invite an eligible reviewer to evaluate a manuscript currently in under_review."""
     return review_service.invite_reviewer(
@@ -38,6 +40,7 @@ def invite_reviewer(
         manuscript_id=manuscript_id,
         payload=payload,
         current_user=current_user,
+        email_adapter=email_adapter,
     )
 
 
@@ -160,12 +163,14 @@ def accept_review_invitation(
     invitation_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ReviewInvitationResponse:
     """Accept a pending peer-review invitation (invited reviewer only)."""
     return review_service.accept_invitation(
         db,
         invitation_id=invitation_id,
         current_user=current_user,
+        email_adapter=email_adapter,
     )
 
 
@@ -179,6 +184,7 @@ def decline_review_invitation(
     payload: ReviewInvitationDeclineRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ReviewInvitationResponse:
     """Decline a pending peer-review invitation with an optional reason (invited reviewer only)."""
     return review_service.decline_invitation(
@@ -186,6 +192,27 @@ def decline_review_invitation(
         invitation_id=invitation_id,
         decline_reason=payload.decline_reason if payload else None,
         current_user=current_user,
+        email_adapter=email_adapter,
+    )
+
+
+@router.post(
+    "/review-invitations/{invitation_id}/cancel",
+    response_model=ReviewInvitationResponse,
+    summary="Cancel a pending or unreviewed accepted review invitation",
+)
+def cancel_review_invitation(
+    invitation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
+) -> ReviewInvitationResponse:
+    """Cancel an open review invitation (assigned Handling Editor, Chief Editor, or System Admin)."""
+    return review_service.cancel_invitation(
+        db,
+        invitation_id=invitation_id,
+        current_user=current_user,
+        email_adapter=email_adapter,
     )
 
 
@@ -200,6 +227,7 @@ def submit_review(
     payload: ReviewCreateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> ReviewResponse:
     """Submit numeric scores, recommendation, and comments once per accepted invitation."""
     return review_service.submit_review(
@@ -207,4 +235,5 @@ def submit_review(
         invitation_id=invitation_id,
         payload=payload,
         current_user=current_user,
+        email_adapter=email_adapter,
     )

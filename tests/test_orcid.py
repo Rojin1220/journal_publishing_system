@@ -4,7 +4,6 @@ import httpx
 import pytest
 
 from app.adapters.orcid import OrcidClient, OrcidProfile
-from app.core.errors import BadRequestError
 from app.core.orcid import compute_orcid_check_digit, is_valid_orcid, normalize_orcid
 
 
@@ -23,7 +22,17 @@ class TestOrcidChecksumValidation:
     def test_compute_orcid_check_digit(self, base_digits: str, expected_check: str) -> None:
         assert compute_orcid_check_digit(base_digits) == expected_check
 
-    @pytest.mark.parametrize("bad_base", ["", "1234", "0000000218250097", "00000002182500A"])
+    @pytest.mark.parametrize(
+        "bad_base",
+        [
+            "",
+            "1234",
+            "0000000218250097",
+            "00000002182500A",
+            "²" * 15,  # Non-ASCII superscript digits must be rejected
+            "０００００００２１８２５００９",  # Full-width Unicode digits must be rejected
+        ],
+    )
     def test_compute_orcid_check_digit_rejects_invalid_base(self, bad_base: str) -> None:
         with pytest.raises(ValueError):
             compute_orcid_check_digit(bad_base)
@@ -58,6 +67,9 @@ class TestOrcidChecksumValidation:
             "0000-0002-1825-00971", # Too long
             "0000_0002_1825_0097",  # Wrong delimiter
             "https://example.com/0000-0002-1825-0097",  # Wrong host
+            "0000-0002-1825-0097/",  # Trailing slash without URL prefix
+            "https://orcid.org/0000-0002-1825-0097///",  # Multiple trailing slashes
+            "００００-０００２-１８２５-００９7",  # Full-width Unicode digits
         ],
     )
     def test_normalize_orcid_rejects_invalid_or_bad_checksum(self, invalid_orcid: str) -> None:
@@ -101,7 +113,6 @@ class TestOrcidClientAdapter:
         assert profile.orcid == "0000-0002-1825-0097"
         assert profile.verified_online is False
         assert profile.name is None
-        assert profile.full_name is None
         assert profile.affiliation is None
         assert profile.affiliations == []
         assert profile.keywords == []
@@ -168,7 +179,6 @@ class TestOrcidClientAdapter:
         assert profile.given_name == "Josiah"
         assert profile.family_name == "Carberry"
         assert profile.credit_name == "J. S. Carberry"
-        assert profile.full_name == "J. S. Carberry"
         assert profile.affiliation == "Brown University"
         assert profile.affiliations == ["Former University", "Brown University"]
         assert profile.keywords == ["Psychoceramics", "Epistemology"]
@@ -196,7 +206,41 @@ class TestOrcidClientAdapter:
 
         assert profile.verified_online is True
         assert profile.name == "Ada Lovelace"
-        assert profile.full_name == "Ada Lovelace"
+        assert profile.affiliation is None
+        assert profile.affiliations == []
+        assert profile.keywords == []
+
+    @pytest.mark.parametrize(
+        "null_payload",
+        [
+            {"person": None, "activities-summary": None},
+            {"person": {"name": None, "keywords": None}, "activities-summary": {"employments": None}},
+            {
+                "person": {"name": {"given-names": None, "family-name": None, "credit-name": None}},
+                "activities-summary": {
+                    "employments": {
+                        "affiliation-group": [
+                            None,
+                            {"summaries": None},
+                            {"summaries": [None, {"employment-summary": None}]},
+                        ]
+                    }
+                },
+            },
+        ],
+    )
+    def test_lookup_orcid_handles_null_json_sections_gracefully(
+        self, null_payload: dict
+    ) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=null_payload)
+
+        client = self._make_client(handler, enabled=True)
+        profile = client.lookup_orcid("0000-0002-1825-0097")
+
+        assert profile.orcid == "0000-0002-1825-0097"
+        assert profile.verified_online is True
+        assert profile.name is None
         assert profile.affiliation is None
         assert profile.affiliations == []
         assert profile.keywords == []
@@ -210,10 +254,9 @@ class TestOrcidClientAdapter:
             return httpx.Response(200, json={})
 
         client = self._make_client(handler, enabled=True)
-        with pytest.raises(BadRequestError) as exc_info:
+        with pytest.raises(ValueError, match="Invalid ORCID checksum"):
             client.lookup_orcid("0000-0002-1825-0090")
 
-        assert exc_info.value.code == "invalid_orcid"
         assert called is False
 
     def test_lookup_orcid_not_found_returns_offline_fallback(self) -> None:
@@ -263,4 +306,3 @@ class TestOrcidClientAdapter:
         assert profile.verified_online is False
         assert profile.name is None
         assert profile.affiliations == []
-        

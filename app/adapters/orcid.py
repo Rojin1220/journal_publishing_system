@@ -1,29 +1,28 @@
 """Pluggable ORCID public lookup adapter and HTTP client implementation."""
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field
 
-from app.core.errors import BadRequestError
 from app.core.orcid import normalize_orcid
 
 
-class OrcidProfile(BaseModel):
+@dataclass(frozen=True)
+class OrcidProfile:
     """Normalized researcher metadata retrieved from the ORCID Public API."""
 
     orcid: str
+    profile_url: str
     verified_online: bool = False
     name: str | None = None
     given_name: str | None = None
     family_name: str | None = None
     credit_name: str | None = None
-    full_name: str | None = None
     affiliation: str | None = None
-    affiliations: list[str] = Field(default_factory=list)
-    keywords: list[str] = Field(default_factory=list)
-    profile_url: str
+    affiliations: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
 
 
 class OrcidLookupAdapter(ABC):
@@ -32,6 +31,11 @@ class OrcidLookupAdapter(ABC):
     @abstractmethod
     def lookup_orcid(self, orcid: str) -> OrcidProfile:
         """Validate the ORCID checksum and fetch normalized public profile metadata."""
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    """Return value if it is a dict, otherwise an empty dict (null-safe for JSON nulls)."""
+    return value if isinstance(value, dict) else {}
 
 
 def _extract_nested_value(container: Any, *keys: str) -> str | None:
@@ -49,11 +53,9 @@ def _extract_nested_value(container: Any, *keys: str) -> str | None:
 
 def _extract_affiliations(record_payload: dict[str, Any]) -> tuple[str | None, list[str]]:
     """Extract primary (current/latest) affiliation and deduplicated affiliation list."""
-    groups = (
-        record_payload.get("activities-summary", {})
-        .get("employments", {})
-        .get("affiliation-group", [])
-    )
+    activities = _as_dict(record_payload.get("activities-summary"))
+    employments = _as_dict(activities.get("employments"))
+    groups = employments.get("affiliation-group")
     if not isinstance(groups, list):
         return None, []
 
@@ -64,11 +66,11 @@ def _extract_affiliations(record_payload: dict[str, Any]) -> tuple[str | None, l
     for group in groups:
         if not isinstance(group, dict):
             continue
-        summaries = group.get("summaries", [])
+        summaries = group.get("summaries")
         if not isinstance(summaries, list):
             continue
         for entry in summaries:
-            summary = entry.get("employment-summary") if isinstance(entry, dict) else None
+            summary = _as_dict(entry).get("employment-summary")
             if not isinstance(summary, dict):
                 continue
             org_name = _extract_nested_value(summary, "organization", "name")
@@ -89,11 +91,9 @@ def _extract_affiliations(record_payload: dict[str, Any]) -> tuple[str | None, l
 
 def _extract_keywords(record_payload: dict[str, Any]) -> list[str]:
     """Extract deduplicated research keywords from an ORCID record payload."""
-    raw_keywords = (
-        record_payload.get("person", {})
-        .get("keywords", {})
-        .get("keyword", [])
-    )
+    person = _as_dict(record_payload.get("person"))
+    keywords_block = _as_dict(person.get("keywords"))
+    raw_keywords = keywords_block.get("keyword")
     if not isinstance(raw_keywords, list):
         return []
 
@@ -140,24 +140,20 @@ class OrcidClient(OrcidLookupAdapter):
     def _offline_fallback(canonical_orcid: str) -> OrcidProfile:
         return OrcidProfile(
             orcid=canonical_orcid,
+            profile_url=f"https://orcid.org/{canonical_orcid}",
             verified_online=False,
             name=None,
             given_name=None,
             family_name=None,
             credit_name=None,
-            full_name=None,
             affiliation=None,
             affiliations=[],
             keywords=[],
-            profile_url=f"https://orcid.org/{canonical_orcid}",
         )
 
     def lookup_orcid(self, orcid: str) -> OrcidProfile:
         """Validate ORCID checksum locally and optionally enrich metadata from ORCID Public API."""
-        try:
-            canonical_orcid = normalize_orcid(orcid)
-        except ValueError as exc:
-            raise BadRequestError(str(exc), code="invalid_orcid") from exc
+        canonical_orcid = normalize_orcid(orcid)
 
         if not self.enabled:
             return self._offline_fallback(canonical_orcid)
@@ -191,7 +187,8 @@ class OrcidClient(OrcidLookupAdapter):
 
     @staticmethod
     def _parse_record(canonical_orcid: str, payload: dict[str, Any]) -> OrcidProfile:
-        name_block = payload.get("person", {}).get("name", {})
+        person = _as_dict(payload.get("person"))
+        name_block = _as_dict(person.get("name"))
         given_name = _extract_nested_value(name_block, "given-names", "value")
         family_name = _extract_nested_value(name_block, "family-name", "value")
         credit_name = _extract_nested_value(name_block, "credit-name", "value")
@@ -207,14 +204,13 @@ class OrcidClient(OrcidLookupAdapter):
 
         return OrcidProfile(
             orcid=canonical_orcid,
+            profile_url=f"https://orcid.org/{canonical_orcid}",
             verified_online=True,
             name=resolved_name,
             given_name=given_name,
             family_name=family_name,
             credit_name=credit_name,
-            full_name=resolved_name,
             affiliation=primary_affiliation,
             affiliations=all_affiliations,
             keywords=_extract_keywords(payload),
-            profile_url=f"https://orcid.org/{canonical_orcid}",
         )

@@ -20,17 +20,21 @@ from app.schemas.journal import (
     JournalUpdateRequest,
     JournalWorkflowConfigUpdateRequest,
 )
+from app.schemas.user import UserJournalRoleResponse
 
 
-def list_active_journals_paginated(
+def list_journals_paginated(
     db: Session,
     *,
     page: int,
     page_size: int,
+    is_active: bool | None = None,
     search: str | None = None,
 ) -> tuple[list[Journal], int]:
-    """Return a paginated directory of active journals with their workflow policies."""
-    query = select(Journal).where(Journal.is_active.is_(True))
+    """Return a paginated directory of journals, optionally filtered by active status and search."""
+    query = select(Journal)
+    if is_active is not None:
+        query = query.where(Journal.is_active == is_active)
     if search and search.strip():
         pattern = f"%{search.strip().lower()}%"
         query = query.where(
@@ -266,6 +270,21 @@ def has_journal_role(
     return membership is not None
 
 
+def is_chief_editor_of_any_active_journal(db: Session, *, user: User) -> bool:
+    """Return True if user holds chief_editor in at least one active journal."""
+    membership_id = db.scalar(
+        select(JournalMembership.id)
+        .join(Journal, JournalMembership.journal_id == Journal.id)
+        .where(
+            JournalMembership.user_id == user.id,
+            JournalMembership.role == JournalRole.CHIEF_EDITOR.value,
+            Journal.is_active.is_(True),
+        )
+        .limit(1)
+    )
+    return membership_id is not None
+
+
 def assign_journal_member(
     db: Session,
     *,
@@ -281,6 +300,12 @@ def assign_journal_member(
         raise NotFoundError(
             f"User {payload.user_id} was not found.",
             code="user_not_found",
+            details={"user_id": payload.user_id},
+        )
+    if not target_user.is_active:
+        raise BadRequestError(
+            f"User {payload.user_id} is deactivated and cannot be assigned a journal role.",
+            code="user_inactive",
             details={"user_id": payload.user_id},
         )
 
@@ -378,3 +403,38 @@ def revoke_journal_member(
 
     db.delete(membership)
     db.commit()
+
+
+def list_user_active_journal_roles(
+    db: Session,
+    *,
+    user_id: int,
+) -> list[UserJournalRoleResponse]:
+    """Return actual per-journal memberships for a user across active journals only.
+
+    Results are sorted by journal_id ascending then role ascending. Does not synthesize
+    implicit roles for System Administrators.
+    """
+    rows = db.execute(
+        select(
+            JournalMembership.journal_id,
+            Journal.slug,
+            Journal.title,
+            JournalMembership.role,
+        )
+        .join(Journal, JournalMembership.journal_id == Journal.id)
+        .where(
+            JournalMembership.user_id == user_id,
+            Journal.is_active.is_(True),
+        )
+        .order_by(JournalMembership.journal_id.asc(), JournalMembership.role.asc())
+    ).all()
+    return [
+        UserJournalRoleResponse(
+            journal_id=row.journal_id,
+            journal_slug=row.slug,
+            journal_title=row.title,
+            role=JournalRole(row.role),
+        )
+        for row in rows
+    ]

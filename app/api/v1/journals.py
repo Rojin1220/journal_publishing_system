@@ -19,7 +19,11 @@ from app.schemas.journal import (
     JournalWorkflowConfigUpdateRequest,
 )
 from app.schemas.manuscript import ManuscriptResponse
-from app.services import journal_service, workflow_service
+from app.schemas.notification import (
+    JournalEmailTemplateResponse,
+    JournalEmailTemplateUpsertRequest,
+)
+from app.services import journal_service, notification_service, workflow_service
 
 router = APIRouter(prefix="/journals", tags=["Journals & RBAC"])
 
@@ -39,10 +43,11 @@ def list_journals(
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[JournalResponse]:
     """Return a paginated directory of active scholarly journals and their policies."""
-    items, total = journal_service.list_active_journals_paginated(
+    items, total = journal_service.list_journals_paginated(
         db,
         page=page,
         page_size=page_size,
+        is_active=True,
         search=search,
     )
     return PaginatedResponse[JournalResponse](
@@ -133,7 +138,7 @@ def update_workflow_config(
 @router.get(
     "/{journal_id}/members",
     response_model=PaginatedResponse[JournalMemberResponse],
-    summary="List journal members (Chief Editor or System Admin)",
+    summary="List journal members (Chief Editor, Handling Editor, or System Admin)",
 )
 def list_journal_members(
     journal_id: int,
@@ -143,7 +148,9 @@ def list_journal_members(
         default=None,
         description="Optional filter by per-journal role.",
     ),
-    _actor: User = Depends(require_journal_roles(JournalRole.CHIEF_EDITOR)),
+    _actor: User = Depends(
+        require_journal_roles(JournalRole.CHIEF_EDITOR, JournalRole.HANDLING_EDITOR)
+    ),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[JournalMemberResponse]:
     """List role assignments for a specific journal, optionally filtered by role."""
@@ -247,4 +254,39 @@ def list_journal_manuscripts(
         page_size=page_size,
         total=total,
         items=[ManuscriptResponse.model_validate(m) for m in items],
+    )
+
+
+@router.get(
+    "/{journal_id}/email-templates",
+    response_model=list[JournalEmailTemplateResponse],
+    summary="List effective journal email templates (Chief Editor or System Admin)",
+)
+def list_journal_email_templates(
+    journal_id: int,
+    _actor: User = Depends(require_journal_roles(JournalRole.CHIEF_EDITOR)),
+    db: Session = Depends(get_db),
+) -> list[JournalEmailTemplateResponse]:
+    """Return all 15 supported email templates for a journal, indicating customized vs default."""
+    return notification_service.list_journal_email_templates(db, journal_id=journal_id)
+
+
+@router.put(
+    "/{journal_id}/email-templates/{event_type}",
+    response_model=JournalEmailTemplateResponse,
+    summary="Customize a per-journal email template (Chief Editor or System Admin)",
+)
+def upsert_journal_email_template(
+    journal_id: int,
+    event_type: str,
+    payload: JournalEmailTemplateUpsertRequest,
+    _actor: User = Depends(require_journal_roles(JournalRole.CHIEF_EDITOR)),
+    db: Session = Depends(get_db),
+) -> JournalEmailTemplateResponse:
+    """Validate event_type against the 15-template catalog and upsert the journal's custom template."""
+    return notification_service.upsert_journal_email_template(
+        db,
+        journal_id=journal_id,
+        raw_event_type=event_type,
+        payload=payload,
     )

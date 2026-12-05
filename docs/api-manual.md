@@ -48,11 +48,11 @@ Every `4xx` and `5xx` response returns the same JSON envelope:
 
 | HTTP Status | Typical `code` | Meaning |
 | --- | --- | --- |
-| `400` | `bad_request`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required` | Business precondition failed on input |
+| `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required`, `invalid_email_template_event_type` | Business precondition failed on input |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token` | Missing, expired, or invalid JWT |
-| `403` | `forbidden`, `journal_role_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden` | Authenticated user lacks required role or ownership |
-| `404` | `not_found`, `manuscript_not_found`, `journal_not_found` | Resource does not exist |
-| `409` | `conflict`, `invalid_status_transition`, `reviewer_conflict_of_interest`, `duplicate_review_invitation`, `quality_gate_not_met` | State conflict, duplicate, COI, or quality gate failure |
+| `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden`, `manuscript_version_access_forbidden`, `notification_access_forbidden`, `plagiarism_access_forbidden` | Authenticated user lacks required role, ownership, or round-scoped access (or is recused due to Self-COI) |
+| `404` | `not_found`, `manuscript_not_found`, `manuscript_version_not_found`, `journal_not_found`, `notification_not_found`, `plagiarism_report_not_found` | Resource does not exist |
+| `409` | `conflict`, `invalid_status_transition`, `editor_conflict_of_interest`, `reviewer_conflict_of_interest`, `duplicate_review_invitation`, `invitation_not_cancellable`, `quality_gate_not_met` | State conflict, duplicate, COI, or quality gate failure |
 | `413` | `file_too_large` | Uploaded PDF exceeds `MAX_UPLOAD_SIZE_BYTES` (20 MB) |
 | `415` | `invalid_file_type` | Uploaded file is not `application/pdf` |
 | `422` | `validation_error` | Pydantic request schema validation failed |
@@ -85,7 +85,9 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
   - Only the submitting author may upload, and only while status is `draft` or `revision_requested`.
 - **Download a version PDF:** `GET /api/v1/manuscripts/{manuscript_id}/versions/{version_number}/download`
   - Returns raw `application/pdf` bytes with `Content-Disposition: attachment; filename="..."`.
-  - Accessible to: Submitting Author, assigned Handling Editor, journal Chief Editor, System Admin, and Reviewers with an `accepted` or `completed` invitation (`pending`, `declined`, and uninvited users receive `403 Forbidden`).
+  - When author identity is masked (`double_anonymous` reviewer view), `Content-Disposition` (and `GET /versions`) emits a neutral filename `manuscript_{manuscript_id}_v{version_number}.pdf` instead of the author's uploaded filename.
+  - Accessible to: Submitting Author, non-conflicted assigned Handling Editor, non-conflicted journal Chief Editor, System Admin, and Reviewers with an `accepted` or `completed` invitation (`pending`, `declined`, `cancelled`, and uninvited users receive `403 Forbidden`).
+  - **Round-scoped reviewer access:** Reviewers can only view (`GET /versions`) and download versions up to the latest review round for which they hold an `accepted` or `completed` invitation; requesting a version uploaded for a later round returns `403 Forbidden` (`code: "manuscript_version_access_forbidden"`).
 
 ---
 
@@ -94,19 +96,70 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 | Endpoint Group | Public | Author (Owner) | Reviewer (Accepted) | Handling Editor (Assigned) | Chief Editor (Journal) | System Admin |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | `GET /journals`, `GET /journals/{id}` | Yes | Yes | Yes | Yes | Yes | Yes |
-| `POST/PATCH /journals`, `GET/PATCH /admin/users` | No | No | No | No | No | Yes |
+| `GET /users/me`, `PATCH /users/me`, `GET /users/me/journal-roles` | No | Yes (own) | Yes (own) | Yes (own) | Yes (own) | Yes (own) |
+| `GET /users/search?q=...` | No | No | No | No | Yes (active journal) | Yes |
+| `POST/PATCH /journals`, `GET /admin/journals`, `GET/PATCH /admin/users` | No | No | No | No | No | Yes |
 | `GET/PATCH /journals/{id}/workflow-config` | No | No | No | No | Yes | Yes |
-| `GET/POST/DELETE /journals/{id}/members` | No | No | No | No | Yes | Yes |
+| `GET /journals/{id}/members` | No | No | No | Yes (same journal) | Yes | Yes |
+| `POST/DELETE /journals/{id}/members` | No | No | No | No | Yes | Yes |
 | `GET /journals/{id}/manuscripts` | No | No | No | Yes (assigned only) | Yes | Yes |
 | `POST /manuscripts`, `PATCH /manuscripts/{id}`, `POST /submit`, `POST /withdraw`, `POST /resubmit` | No | Yes | No | No | No | No |
 | `GET /manuscripts/{id}`, `GET /versions`, `GET /versions/{v}/download` | No | Yes | Yes (masked if DA) | Yes | Yes | Yes |
 | `POST /manuscripts/{id}/assign-editor` | No | No | No | No | Yes | Yes |
 | `POST /desk-review`, `POST /desk-reject`, `POST /advance-to-review` | No | No | No | Yes | Yes | Yes |
 | `POST/GET /manuscripts/{id}/invitations` | No | No | No | Yes | Yes | Yes |
+| `POST /review-invitations/{id}/cancel` | No | No | No | Yes | Yes | Yes |
 | `GET /review-invitations`, `POST /accept`, `POST /decline`, `POST /review` | No | No | Invited reviewer only | No | No | No |
 | `GET /manuscripts/{id}/reviews` | No | Masked (decided rounds only) | Own review only | Full unmasked | Full unmasked | Full unmasked |
 | `POST /manuscripts/{id}/decisions` | No | No | No | Yes (no override) | Yes (+ override) | Yes (+ override) |
 | `GET /manuscripts/{id}/decisions` | No | Yes | No | Yes | Yes | Yes |
+| `GET /notifications`, `POST /notifications/{id}/read`, `POST /notifications/read-all` | No | Yes (own) | Yes (own) | Yes (own) | Yes (own) | Yes (own) |
+| `GET /admin/email-logs` | No | No | No | No | No | Yes |
+| `GET/PUT /journals/{id}/email-templates` | No | No | No | No | Yes | Yes |
+| `POST /manuscripts/{id}/versions/{v}/plagiarism-checks`, `GET /manuscripts/{id}/plagiarism-reports`, `GET /plagiarism-reports/{id}` | No | No | No | Yes (non-COI) | Yes (non-COI) | Yes |
+
+### Additional Integration Contracts (Sprint 2 P0)
+
+- **`GET /api/v1/users/me/journal-roles`**: Returns a flat JSON array `[{journal_id, journal_slug, journal_title, role}]` sorted by `journal_id` ascending then `role` ascending, scoped strictly to active journals (`Journal.is_active == True`). For a System Admin, returns only actual `journal_memberships` rows without synthesizing implicit roles.
+- **`GET /api/v1/users/search?q=<query>&page=1&page_size=20`**: Restricted to System Admins and users holding `chief_editor` in at least one active journal (`403 chief_editor_or_admin_required` otherwise). Requires `q` to contain at least 2 non-whitespace characters (`400 invalid_search_query` or `422 validation_error` otherwise), searches active users (`User.is_active == True`) by case-insensitive literal substring across `full_name` and `email`, and returns a `PaginatedResponse` of minimal user objects (`id`, `full_name`, `email`, `affiliation`).
+- **`GET /api/v1/admin/journals?is_active=true|false&page=1&page_size=20`**: Restricted to System Admins (`403 admin_required` otherwise). Returns a `PaginatedResponse[JournalResponse]` with an optional `is_active` boolean filter (omitting `is_active` returns both active and inactive journals). Public `GET /api/v1/journals` continues returning only active journals.
+- **`GET /api/v1/journals/{journal_id}/members`**: Readable by `handling_editor` in the same journal in addition to `chief_editor` and System Admin, preserving pagination and `?role=` filtering. `POST` and `DELETE` remain restricted to `chief_editor` and System Admin; `POST` rejects deactivated target users with `400 Bad Request` (`code: "user_inactive"`).
+
+### Security, Self-COI Recusal & Workflow Hardening (07b)
+
+- **Editorial Self-COI Recusal:** Any non-System-Admin user (including a journal `chief_editor` or `handling_editor`) who is the manuscript's submitter (`submitter_id == user.id`) or listed in `co_authors` (by `user_id` or case-insensitive `email`) is strictly recused from all editorial actions on that manuscript (`403 Forbidden` on editor assignment, desk review transitions, inviting/cancelling reviewers, inspecting invitations, viewing unmasked reviews/confidential notes, or issuing decisions/overrides; conflicted manuscripts are also excluded from their `GET /journals/{journal_id}/manuscripts` editorial queue). If they are the submitter, they retain standard author permissions only.
+- **Assignment & Invitation COI Guards:** `POST /api/v1/manuscripts/{manuscript_id}/assign-editor` rejects assigning a manuscript's author or co-author with `409 Conflict` (`code: "editor_conflict_of_interest"`). `POST /api/v1/manuscripts/{manuscript_id}/invitations` additionally rejects inviting the calling editor (`reviewer_id == current_user.id`) or the manuscript's assigned Handling Editor (`reviewer_id == assigned_editor_id`) with `409 Conflict` (`code: "reviewer_conflict_of_interest"`).
+- **Cancel Review Invitation (`POST /api/v1/review-invitations/{invitation_id}/cancel`):** Available to users with editorial access to the manuscript (respecting Self-COI recusal). Permitted only when the invitation is `pending`, or `accepted` with no submitted review (`completed`, `declined`, `cancelled`, and `expired` return `409 Conflict`, `code: "invitation_not_cancellable"`). Transitions status to `cancelled`, preserves the audit record, immediately revokes manuscript/PDF access for that invitation, and allows re-inviting the reviewer in the same round.
+- **Production JWT Secret Guard:** Application startup fails fast with a configuration `ValueError` if `ENVIRONMENT=production` and `JWT_SECRET_KEY` is empty or still set to the default development key.
+
+### Notifications, Pluggable Email Adapter & Per-Journal Templates (08)
+
+- **Automatic Workflow Notifications & Email Dispatch:** Persists targeted in-app `Notification` records and dispatches emails through `EmailAdapter` across all 10 active Sprint 2 workflow events (`manuscript_submitted`, `editor_assigned`, `desk_rejected`, `reviewer_invited`, `invitation_responded`, `invitation_cancelled`, `review_submitted`, `decision_issued`, `revision_submitted`, and `manuscript_withdrawn` for submitted/active manuscripts). Editorial recipient lists strictly exclude Self-COI authors/co-authors and fall back from unassigned/revoked Handling Editors to COI-filtered journal Chief Editors. All notification and email payloads preserve `double_anonymous` confidentiality.
+- **Notification Inbox API:**
+  - `GET /api/v1/notifications?unread_only=false&page=1&page_size=20`: Returns the authenticated user's notifications newest-first with standard pagination (`page`, `page_size`, `total`, `items`) plus an `unread_count` integer badge counter.
+  - `POST /api/v1/notifications/{notification_id}/read`: Marks a single notification owned by the current user as read (`403 notification_access_forbidden` for another user's notification, `404 notification_not_found` if absent).
+  - `POST /api/v1/notifications/read-all`: Marks all unread notifications for the authenticated user as read and returns `{ "updated_count": <int> }`.
+- **Pluggable `EmailAdapter` & Admin Audit Log (`GET /api/v1/admin/email-logs`):**
+  - Default zero-cost `DatabaseEmailAdapter` writes structured log output and persists audit entries into `email_logs` (`provider="database"`, `status="logged"`).
+  - Optional `SmtpEmailAdapter` activates automatically when `SMTP_HOST` is set (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS`), recording `status="sent"` or `status="failed"` + `error_message` in `email_logs`. SMTP or adapter errors are strictly non-fatal and never fail workflow HTTP requests.
+  - `GET /api/v1/admin/email-logs?page=1&page_size=20` (System Admin only; `403 admin_required` otherwise) returns newest-first paginated email audit entries (optionally filterable by `status` and `recipient_email`).
+- **Per-Journal Email Templates (15-Template Catalog):**
+  - `GET /api/v1/journals/{journal_id}/email-templates` (journal `chief_editor` or System Admin; `403` otherwise) returns all 15 effective templates (the 10 active Sprint 2 events plus 5 forward-compatible automation/publishing keys: `editor_invited`, `editor_reminder`, `reviewer_reminder`, `author_revision_reminder`, `manuscript_published`), each indicating `customized` vs default and supported placeholders.
+  - `PUT /api/v1/journals/{journal_id}/email-templates/{event_type}` (journal `chief_editor` or System Admin; `403` otherwise) validates `event_type` against the 15-event catalog (`400 invalid_email_template_event_type` for unknown keys), enforces single-line subjects without `\r`/`\n`, and upserts `subject_template`, `body_template`, and `is_active` (setting `is_active=false` pauses outgoing emails for that event in that journal while keeping in-app notifications active). Unknown or malformed `{placeholders}` are safely left intact without raising formatting errors.
+
+### Local Plagiarism Screening, Double-Submission Detection & Acceptance Quality Gate (09)
+
+- **Pluggable `PlagiarismProvider` & Deterministic Stdlib Engine:** Default `LocalPlagiarismProvider` (backed by the reusable pure-Python TF-IDF cosine + word 5-gram shingle Jaccard module in `app/adapters/similarity.py`) scores a target manuscript version's `extracted_text` (automatically falling back to `title + abstract + keywords` when extracted PDF text is empty or sparse) against the latest version of every other non-`draft` manuscript on the platform, strictly excluding all versions of the same manuscript.
+- **Status Thresholds & Multi-Tenant Confidentiality:**
+  - `similarity_score` (`0.0–100.0`) classifies reports into `clean` (`< 15.0`), `flagged` (`15.0 <= score < 30.0`), and `high_similarity` (`>= 30.0`).
+  - Matches in `same_journal` or `published_repository` (`status == "published"`) include `{source_scope, matched_manuscript_id, matched_version_number, journal_id, title, similarity_score, matched_excerpts}` with zero author PII.
+  - Matches against an unpublished manuscript in a different journal (`source_scope == "cross_journal_unpublished"`) strictly mask cross-tenant metadata (`matched_manuscript_id: null`, `matched_version_number: null`, `journal_id: null`, `title: "Confidential manuscript in another journal"`, `matched_excerpts: []`) while reporting `similarity_score` and setting `potential_double_submission: true` whenever cross-journal similarity is `>= 30.0`.
+  - Noise filtering & cap: `matched_sources` omits low-signal sources with `similarity_score < 5.0` and caps the persisted list to the top `10` highest-scoring matches (while always retaining every `cross_journal_unpublished` match with `similarity_score >= 30.0` so double-submission triggers are never truncated).
+- **Plagiarism Screening Endpoints (Assigned Handling Editor, Non-COI Chief Editor, or System Admin; `403 plagiarism_access_forbidden` otherwise):**
+  - `POST /api/v1/manuscripts/{manuscript_id}/versions/{version_number}/plagiarism-checks`: Triggers a new check, persists a new historical `PlagiarismReport` (re-runs preserve prior history), and returns `201 Created`.
+  - `GET /api/v1/manuscripts/{manuscript_id}/plagiarism-reports?version_number=<optional>`: Returns newest-first report history for the manuscript (optionally filtered by version).
+  - `GET /api/v1/plagiarism-reports/{report_id}`: Returns the full report detail including `matched_sources` and `potential_double_submission`.
+- **Acceptance Quality Gate (`require_plagiarism_check=true`):** When a journal enables `require_plagiarism_check` and an editor issues `decision="accept"`, acceptance is blocked with `409 Conflict` (`code: "quality_gate_not_met"`) if the manuscript's latest version (`current_version_number`) has no completed plagiarism report (`reason: "plagiarism_report_missing"`) OR if its latest report has status `high_similarity` (`reason: "high_similarity_detected"`). `clean` and `flagged` reports pass without override; a non-COI Chief Editor or System Admin may override either violation via `override_reason` (audited on both `EditorialDecision` and `ManuscriptStatusHistory`).
 
 ---
 
@@ -121,7 +174,9 @@ Frontend components must expect masked fields to be `null` (or `[]`) depending o
 | `submitter_id` | `null` | Author user ID | Author user ID |
 | `co_authors` | `[]` | Full co-author list | Full co-author list |
 | `versions[*].uploaded_by_id` | `null` | Uploader user ID | Uploader user ID |
+| `versions[*].original_filename` & `/download` filename | `manuscript_{id}_v{v}.pdf` | Original filename | Original filename |
 | `status_history[*].changed_by_id` | `null` | Actor user ID | Actor user ID |
+| `status_history[*].note` | `null` | Transition note | Transition note |
 
 ### Review Payload (`GET /api/v1/manuscripts/{id}/reviews`) viewed by the Submitting Author
 
