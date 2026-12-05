@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     storage_dir: str = "./storage"
     max_upload_size_bytes: int = 20 * 1024 * 1024
 
+    orcid_lookup_enabled: bool = False
     orcid_api_base_url: str = "https://pub.orcid.org/v3.0"
     orcid_timeout_seconds: float = 10.0
 

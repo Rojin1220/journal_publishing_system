@@ -161,23 +161,6 @@ class UnsupportedMediaTypeError(AppError):
             details=details,
         )
 
-class BadGatewayError(AppError):
-    """HTTP 502 Bad Gateway for upstream external service failures."""
-
-    def __init__(
-        self,
-        message: str = "Upstream external service request failed.",
-        *,
-        code: str = "bad_gateway",
-        details: Any | None = None,
-    ) -> None:
-        super().__init__(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            code=code,
-            message=message,
-            details=details,
-        )
-
 
 _HTTP_STATUS_CODE_MAP: dict[int, str] = {
     400: "bad_request",
@@ -191,7 +174,6 @@ _HTTP_STATUS_CODE_MAP: dict[int, str] = {
     422: "validation_error",
     429: "too_many_requests",
     500: "internal_server_error",
-    502: "bad_gateway",
 }
 
 

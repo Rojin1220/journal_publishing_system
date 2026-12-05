@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from app.adapters.orcid import OrcidClient, OrcidProfile
-from app.core.errors import BadGatewayError, BadRequestError, NotFoundError
+from app.core.errors import BadRequestError
 from app.core.orcid import compute_orcid_check_digit, is_valid_orcid, normalize_orcid
 
 
@@ -73,16 +73,41 @@ class TestOrcidClientAdapter:
     """Tests for OrcidClient public lookup adapter using mocked httpx transport."""
 
     @staticmethod
-    def _make_client(handler) -> OrcidClient:
+    def _make_client(handler, *, enabled: bool = True) -> OrcidClient:
         transport = httpx.MockTransport(handler)
         http_client = httpx.Client(transport=transport)
         return OrcidClient(
+            enabled=enabled,
             base_url="https://pub.orcid.org/v3.0",
             timeout_seconds=5.0,
             http_client=http_client,
         )
 
-    def test_lookup_orcid_success_parses_profile_and_current_affiliation(self) -> None:
+    def test_lookup_orcid_disabled_by_default_returns_offline_fallback(self) -> None:
+        called = False
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal called
+            called = True
+            return httpx.Response(200, json={})
+
+        transport = httpx.MockTransport(handler)
+        http_client = httpx.Client(transport=transport)
+        client = OrcidClient(http_client=http_client)  # enabled defaults to False
+
+        profile = client.lookup_orcid("https://orcid.org/0000-0002-1825-0097")
+
+        assert called is False
+        assert profile.orcid == "0000-0002-1825-0097"
+        assert profile.verified_online is False
+        assert profile.name is None
+        assert profile.full_name is None
+        assert profile.affiliation is None
+        assert profile.affiliations == []
+        assert profile.keywords == []
+        assert profile.profile_url == "https://orcid.org/0000-0002-1825-0097"
+
+    def test_lookup_orcid_success_parses_profile_and_affiliations(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/v3.0/0000-0002-1825-0097/record"
             assert request.headers["Accept"] == "application/json"
@@ -133,16 +158,19 @@ class TestOrcidClientAdapter:
                 },
             )
 
-        client = self._make_client(handler)
+        client = self._make_client(handler, enabled=True)
         profile = client.lookup_orcid("https://orcid.org/0000-0002-1825-0097")
 
         assert isinstance(profile, OrcidProfile)
         assert profile.orcid == "0000-0002-1825-0097"
+        assert profile.verified_online is True
+        assert profile.name == "J. S. Carberry"
         assert profile.given_name == "Josiah"
         assert profile.family_name == "Carberry"
         assert profile.credit_name == "J. S. Carberry"
         assert profile.full_name == "J. S. Carberry"
         assert profile.affiliation == "Brown University"
+        assert profile.affiliations == ["Former University", "Brown University"]
         assert profile.keywords == ["Psychoceramics", "Epistemology"]
         assert profile.profile_url == "https://orcid.org/0000-0002-1825-0097"
 
@@ -163,11 +191,14 @@ class TestOrcidClientAdapter:
                 },
             )
 
-        client = self._make_client(handler)
+        client = self._make_client(handler, enabled=True)
         profile = client.lookup_orcid("0000-0002-1694-233X")
 
+        assert profile.verified_online is True
+        assert profile.name == "Ada Lovelace"
         assert profile.full_name == "Ada Lovelace"
         assert profile.affiliation is None
+        assert profile.affiliations == []
         assert profile.keywords == []
 
     def test_lookup_orcid_rejects_bad_checksum_before_http_call(self) -> None:
@@ -178,39 +209,58 @@ class TestOrcidClientAdapter:
             called = True
             return httpx.Response(200, json={})
 
-        client = self._make_client(handler)
+        client = self._make_client(handler, enabled=True)
         with pytest.raises(BadRequestError) as exc_info:
             client.lookup_orcid("0000-0002-1825-0090")
 
         assert exc_info.value.code == "invalid_orcid"
         assert called is False
 
-    def test_lookup_orcid_not_found_raises_not_found_error(self) -> None:
+    def test_lookup_orcid_not_found_returns_offline_fallback(self) -> None:
         def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(404, json={"response-code": 404})
 
-        client = self._make_client(handler)
-        with pytest.raises(NotFoundError) as exc_info:
-            client.lookup_orcid("0000-0002-1825-0097")
+        client = self._make_client(handler, enabled=True)
+        profile = client.lookup_orcid("0000-0002-1825-0097")
 
-        assert exc_info.value.code == "orcid_not_found"
+        assert profile.orcid == "0000-0002-1825-0097"
+        assert profile.verified_online is False
+        assert profile.name is None
+        assert profile.affiliations == []
 
-    def test_lookup_orcid_upstream_500_raises_bad_gateway(self) -> None:
+    def test_lookup_orcid_upstream_503_returns_offline_fallback(self) -> None:
         def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(503, text="Service Unavailable")
 
-        client = self._make_client(handler)
-        with pytest.raises(BadGatewayError) as exc_info:
-            client.lookup_orcid("0000-0002-1825-0097")
+        client = self._make_client(handler, enabled=True)
+        profile = client.lookup_orcid("0000-0002-1825-0097")
 
-        assert exc_info.value.code == "orcid_upstream_error"
+        assert profile.orcid == "0000-0002-1825-0097"
+        assert profile.verified_online is False
+        assert profile.name is None
+        assert profile.affiliations == []
 
-    def test_lookup_orcid_timeout_raises_bad_gateway(self) -> None:
+    def test_lookup_orcid_timeout_returns_offline_fallback(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("Timed out", request=request)
 
-        client = self._make_client(handler)
-        with pytest.raises(BadGatewayError) as exc_info:
-            client.lookup_orcid("0000-0002-1825-0097")
+        client = self._make_client(handler, enabled=True)
+        profile = client.lookup_orcid("0000-0002-1825-0097")
 
-        assert exc_info.value.code == "orcid_upstream_timeout"
+        assert profile.orcid == "0000-0002-1825-0097"
+        assert profile.verified_online is False
+        assert profile.name is None
+        assert profile.affiliations == []
+
+    def test_lookup_orcid_malformed_json_returns_offline_fallback(self) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=b"{not-valid-json")
+
+        client = self._make_client(handler, enabled=True)
+        profile = client.lookup_orcid("0000-0002-1825-0097")
+
+        assert profile.orcid == "0000-0002-1825-0097"
+        assert profile.verified_online is False
+        assert profile.name is None
+        assert profile.affiliations == []
+        

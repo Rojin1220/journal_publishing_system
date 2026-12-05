@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
-from app.core.errors import BadGatewayError, BadRequestError, NotFoundError
+from app.core.errors import BadRequestError
 from app.core.orcid import normalize_orcid
 
 
@@ -14,11 +14,14 @@ class OrcidProfile(BaseModel):
     """Normalized researcher metadata retrieved from the ORCID Public API."""
 
     orcid: str
+    verified_online: bool = False
+    name: str | None = None
     given_name: str | None = None
     family_name: str | None = None
     credit_name: str | None = None
     full_name: str | None = None
     affiliation: str | None = None
+    affiliations: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
     profile_url: str
 
@@ -44,17 +47,20 @@ def _extract_nested_value(container: Any, *keys: str) -> str | None:
     return None
 
 
-def _extract_latest_affiliation(record_payload: dict[str, Any]) -> str | None:
-    """Extract the most prominent current or recent employment organization name."""
+def _extract_affiliations(record_payload: dict[str, Any]) -> tuple[str | None, list[str]]:
+    """Extract primary (current/latest) affiliation and deduplicated affiliation list."""
     groups = (
         record_payload.get("activities-summary", {})
         .get("employments", {})
         .get("affiliation-group", [])
     )
     if not isinstance(groups, list):
-        return None
+        return None, []
 
-    fallback_org: str | None = None
+    primary_current: str | None = None
+    all_orgs: list[str] = []
+    seen: set[str] = set()
+
     for group in groups:
         if not isinstance(group, dict):
             continue
@@ -68,12 +74,17 @@ def _extract_latest_affiliation(record_payload: dict[str, Any]) -> str | None:
             org_name = _extract_nested_value(summary, "organization", "name")
             if not org_name:
                 continue
-            if summary.get("end-date") is None:
-                return org_name
-            if fallback_org is None:
-                fallback_org = org_name
 
-    return fallback_org
+            key = org_name.lower()
+            if key not in seen:
+                seen.add(key)
+                all_orgs.append(org_name)
+
+            if summary.get("end-date") is None and primary_current is None:
+                primary_current = org_name
+
+    primary = primary_current or (all_orgs[0] if all_orgs else None)
+    return primary, all_orgs
 
 
 def _extract_keywords(record_payload: dict[str, Any]) -> list[str]:
@@ -100,15 +111,17 @@ def _extract_keywords(record_payload: dict[str, Any]) -> list[str]:
 
 
 class OrcidClient(OrcidLookupAdapter):
-    """HTTP adapter for querying the ORCID Public API v3.0."""
+    """HTTP adapter for querying the ORCID Public API v3.0 with offline-safe fallback."""
 
     def __init__(
         self,
         *,
+        enabled: bool = False,
         base_url: str = "https://pub.orcid.org/v3.0",
         timeout_seconds: float = 10.0,
         http_client: httpx.Client | None = None,
     ) -> None:
+        self.enabled = enabled
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self._external_client = http_client
@@ -123,12 +136,31 @@ class OrcidClient(OrcidLookupAdapter):
             },
         )
 
+    @staticmethod
+    def _offline_fallback(canonical_orcid: str) -> OrcidProfile:
+        return OrcidProfile(
+            orcid=canonical_orcid,
+            verified_online=False,
+            name=None,
+            given_name=None,
+            family_name=None,
+            credit_name=None,
+            full_name=None,
+            affiliation=None,
+            affiliations=[],
+            keywords=[],
+            profile_url=f"https://orcid.org/{canonical_orcid}",
+        )
+
     def lookup_orcid(self, orcid: str) -> OrcidProfile:
-        """Validate ORCID checksum, query ORCID Public API, and map the response."""
+        """Validate ORCID checksum locally and optionally enrich metadata from ORCID Public API."""
         try:
             canonical_orcid = normalize_orcid(orcid)
         except ValueError as exc:
             raise BadRequestError(str(exc), code="invalid_orcid") from exc
+
+        if not self.enabled:
+            return self._offline_fallback(canonical_orcid)
 
         endpoint = f"/{canonical_orcid}/record"
 
@@ -141,42 +173,19 @@ class OrcidClient(OrcidLookupAdapter):
             else:
                 with self._build_client() as client:
                     response = client.get(endpoint)
-        except httpx.TimeoutException as exc:
-            raise BadGatewayError(
-                f"ORCID lookup timed out for '{canonical_orcid}'.",
-                code="orcid_upstream_timeout",
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise BadGatewayError(
-                f"Failed to communicate with ORCID Public API for '{canonical_orcid}'.",
-                code="orcid_upstream_error",
-            ) from exc
+        except httpx.HTTPError:
+            return self._offline_fallback(canonical_orcid)
 
-        if response.status_code == 404:
-            raise NotFoundError(
-                f"ORCID record '{canonical_orcid}' was not found.",
-                code="orcid_not_found",
-            )
-
-        if response.status_code >= 400:
-            raise BadGatewayError(
-                f"ORCID Public API returned HTTP {response.status_code} for '{canonical_orcid}'.",
-                code="orcid_upstream_error",
-            )
+        if response.status_code != 200:
+            return self._offline_fallback(canonical_orcid)
 
         try:
             payload = response.json()
-        except ValueError as exc:
-            raise BadGatewayError(
-                "ORCID Public API returned malformed JSON.",
-                code="orcid_invalid_payload",
-            ) from exc
+        except ValueError:
+            return self._offline_fallback(canonical_orcid)
 
         if not isinstance(payload, dict):
-            raise BadGatewayError(
-                "ORCID Public API returned an unexpected payload structure.",
-                code="orcid_invalid_payload",
-            )
+            return self._offline_fallback(canonical_orcid)
 
         return self._parse_record(canonical_orcid, payload)
 
@@ -188,19 +197,24 @@ class OrcidClient(OrcidLookupAdapter):
         credit_name = _extract_nested_value(name_block, "credit-name", "value")
 
         if credit_name:
-            full_name: str | None = credit_name
+            resolved_name: str | None = credit_name
         elif given_name and family_name:
-            full_name = f"{given_name} {family_name}"
+            resolved_name = f"{given_name} {family_name}"
         else:
-            full_name = given_name or family_name
+            resolved_name = given_name or family_name
+
+        primary_affiliation, all_affiliations = _extract_affiliations(payload)
 
         return OrcidProfile(
             orcid=canonical_orcid,
+            verified_online=True,
+            name=resolved_name,
             given_name=given_name,
             family_name=family_name,
             credit_name=credit_name,
-            full_name=full_name,
-            affiliation=_extract_latest_affiliation(payload),
+            full_name=resolved_name,
+            affiliation=primary_affiliation,
+            affiliations=all_affiliations,
             keywords=_extract_keywords(payload),
             profile_url=f"https://orcid.org/{canonical_orcid}",
         )
