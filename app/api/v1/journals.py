@@ -230,6 +230,10 @@ def list_journal_manuscripts(
         ge=1,
         description="Optional filter by assigned Handling Editor ID (Chief Editor / System Admin only).",
     ),
+    unassigned_only: bool = Query(
+        default=False,
+        description="Optional filter returning only manuscripts with no assigned editor (cannot be combined with assigned_editor_id).",
+    ),
     actor: User = Depends(
         require_journal_roles(JournalRole.CHIEF_EDITOR, JournalRole.HANDLING_EDITOR)
     ),
@@ -248,6 +252,7 @@ def list_journal_manuscripts(
         page_size=page_size,
         status_filter=status_filter,
         assigned_editor_id=assigned_editor_id,
+        unassigned_only=unassigned_only,
     )
     return PaginatedResponse[ManuscriptResponse](
         page=page,

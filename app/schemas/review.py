@@ -4,6 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.models.manuscript import ManuscriptStatus
 from app.models.review import ReviewInvitationStatus, ReviewRecommendation
 
 
@@ -39,6 +40,7 @@ class ReviewInvitationResponse(BaseModel):
     id: int
     manuscript_id: int
     manuscript_title: str
+    manuscript_status: ManuscriptStatus
     journal_id: int
     reviewer_id: int
     reviewer_name: str | None = None

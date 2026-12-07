@@ -174,6 +174,11 @@ class Manuscript(Base):
         order_by="PlagiarismReport.created_at.desc(), PlagiarismReport.id.desc()",
     )
 
+    @property
+    def assigned_editor_name(self) -> str | None:
+        """Return the assigned Handling Editor's display name when an editor is assigned."""
+        return self.assigned_editor.full_name if self.assigned_editor is not None else None
+
 
 class ManuscriptAuthor(Base):
     """Ordered co-author metadata attached to a manuscript."""
@@ -296,3 +301,8 @@ class ManuscriptStatusHistory(Base):
 
     manuscript: Mapped[Manuscript] = relationship("Manuscript", back_populates="status_history")
     changed_by: Mapped[User | None] = relationship("User", foreign_keys=[changed_by_id])
+
+    @property
+    def changed_by_name(self) -> str | None:
+        """Return the display name of the actor who recorded this workflow transition."""
+        return self.changed_by.full_name if self.changed_by is not None else None

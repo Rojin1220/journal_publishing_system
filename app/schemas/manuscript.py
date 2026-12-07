@@ -181,6 +181,7 @@ class ManuscriptResponse(BaseModel):
     journal_id: int
     submitter_id: int | None
     assigned_editor_id: int | None
+    assigned_editor_name: str | None = None
     title: str
     abstract: str
     keywords: list[str]
@@ -209,6 +210,7 @@ class ManuscriptStatusHistoryResponse(BaseModel):
     from_status: ManuscriptStatus
     to_status: ManuscriptStatus
     changed_by_id: int | None
+    changed_by_name: str | None = None
     note: str | None
     created_at: datetime
 

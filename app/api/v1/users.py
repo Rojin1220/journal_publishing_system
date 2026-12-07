@@ -59,12 +59,12 @@ def get_my_journal_roles(
 @router.get(
     "/search",
     response_model=PaginatedResponse[UserSearchItemResponse],
-    summary="Search active users by name or email (Chief Editor or System Admin)",
+    summary="Search active users by name, email, or affiliation (Chief Editor or System Admin)",
 )
 def search_users(
     q: str = Query(
         ...,
-        description="Case-insensitive substring matched against full_name and email (min 2 non-whitespace chars).",
+        description="Case-insensitive substring matched against full_name, email, and affiliation (min 2 non-whitespace chars).",
     ),
     page: int = Query(default=1, ge=1, description="1-based page number."),
     page_size: int = Query(default=20, ge=1, le=100, description="Items per page."),

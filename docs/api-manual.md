@@ -13,7 +13,7 @@ A practical reference for **Frontend**, **QA**, and **Backend** teammates integr
 | Swagger UI | `http://127.0.0.1:8000/docs` |
 | OpenAPI Schema (JSON) | `http://127.0.0.1:8000/openapi.json` |
 
-All API routes are strictly additive under `/api/v1/...`. CORS is pre-configured for `http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000`, and `http://127.0.0.1:5173` (configurable via `CORS_ORIGINS` in `.env`).
+All API routes are strictly additive under `/api/v1/...`. CORS is pre-configured for `http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000`, and `http://127.0.0.1:5173` (configurable via `CORS_ORIGINS` in `.env`) and exposes `Content-Disposition` via `Access-Control-Expose-Headers` so cross-origin browser clients can read server-supplied PDF filenames.
 
 ---
 
@@ -48,7 +48,7 @@ Every `4xx` and `5xx` response returns the same JSON envelope:
 
 | HTTP Status | Typical `code` | Meaning |
 | --- | --- | --- |
-| `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required`, `invalid_email_template_event_type` | Business precondition failed on input |
+| `400` | `bad_request`, `user_inactive`, `invalid_search_query`, `conflicting_queue_filters`, `invalid_reviewer`, `revised_version_required`, `manuscript_version_required`, `invalid_email_template_event_type` | Business precondition failed on input |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token` | Missing, expired, or invalid JWT |
 | `403` | `forbidden`, `journal_role_required`, `chief_editor_or_admin_required`, `quality_gate_override_forbidden`, `manuscript_access_forbidden`, `manuscript_version_access_forbidden`, `notification_access_forbidden`, `plagiarism_access_forbidden` | Authenticated user lacks required role, ownership, or round-scoped access (or is recused due to Self-COI) |
 | `404` | `not_found`, `manuscript_not_found`, `manuscript_version_not_found`, `journal_not_found`, `notification_not_found`, `plagiarism_report_not_found` | Resource does not exist |
@@ -121,7 +121,7 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 ### Additional Integration Contracts (Sprint 2 P0)
 
 - **`GET /api/v1/users/me/journal-roles`**: Returns a flat JSON array `[{journal_id, journal_slug, journal_title, role}]` sorted by `journal_id` ascending then `role` ascending, scoped strictly to active journals (`Journal.is_active == True`). For a System Admin, returns only actual `journal_memberships` rows without synthesizing implicit roles.
-- **`GET /api/v1/users/search?q=<query>&page=1&page_size=20`**: Restricted to System Admins and users holding `chief_editor` in at least one active journal (`403 chief_editor_or_admin_required` otherwise). Requires `q` to contain at least 2 non-whitespace characters (`400 invalid_search_query` or `422 validation_error` otherwise), searches active users (`User.is_active == True`) by case-insensitive literal substring across `full_name` and `email`, and returns a `PaginatedResponse` of minimal user objects (`id`, `full_name`, `email`, `affiliation`).
+- **`GET /api/v1/users/search?q=<query>&page=1&page_size=20`**: Restricted to System Admins and users holding `chief_editor` in at least one active journal (`403 chief_editor_or_admin_required` otherwise). Requires `q` to contain at least 2 non-whitespace characters (`400 invalid_search_query` or `422 validation_error` otherwise), searches active users (`User.is_active == True`) by case-insensitive literal substring across `full_name`, `email`, and `affiliation`, and returns a `PaginatedResponse` of minimal user objects (`id`, `full_name`, `email`, `affiliation`).
 - **`GET /api/v1/admin/journals?is_active=true|false&page=1&page_size=20`**: Restricted to System Admins (`403 admin_required` otherwise). Returns a `PaginatedResponse[JournalResponse]` with an optional `is_active` boolean filter (omitting `is_active` returns both active and inactive journals). Public `GET /api/v1/journals` continues returning only active journals.
 - **`GET /api/v1/journals/{journal_id}/members`**: Readable by `handling_editor` in the same journal in addition to `chief_editor` and System Admin, preserving pagination and `?role=` filtering. `POST` and `DELETE` remain restricted to `chief_editor` and System Admin; `POST` rejects deactivated target users with `400 Bad Request` (`code: "user_inactive"`).
 
@@ -142,7 +142,7 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
 - **Pluggable `EmailAdapter` & Admin Audit Log (`GET /api/v1/admin/email-logs`):**
   - Default zero-cost `DatabaseEmailAdapter` writes structured log output and persists audit entries into `email_logs` (`provider="database"`, `status="logged"`).
   - Optional `SmtpEmailAdapter` activates automatically when `SMTP_HOST` is set (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS`), recording `status="sent"` or `status="failed"` + `error_message` in `email_logs`. SMTP or adapter errors are strictly non-fatal and never fail workflow HTTP requests.
-  - `GET /api/v1/admin/email-logs?page=1&page_size=20` (System Admin only; `403 admin_required` otherwise) returns newest-first paginated email audit entries (optionally filterable by `status` and `recipient_email`).
+  - `GET /api/v1/admin/email-logs?page=1&page_size=20` (System Admin only; `403 admin_required` otherwise) returns newest-first paginated email audit entries (optionally filterable by `status` and case-insensitive substring `recipient_email`).
 - **Per-Journal Email Templates (15-Template Catalog):**
   - `GET /api/v1/journals/{journal_id}/email-templates` (journal `chief_editor` or System Admin; `403` otherwise) returns all 15 effective templates (the 10 active Sprint 2 events plus 5 forward-compatible automation/publishing keys: `editor_invited`, `editor_reminder`, `reviewer_reminder`, `author_revision_reminder`, `manuscript_published`), each indicating `customized` vs default and supported placeholders.
   - `PUT /api/v1/journals/{journal_id}/email-templates/{event_type}` (journal `chief_editor` or System Admin; `403` otherwise) validates `event_type` against the 15-event catalog (`400 invalid_email_template_event_type` for unknown keys), enforces single-line subjects without `\r`/`\n`, and upserts `subject_template`, `body_template`, and `is_active` (setting `is_active=false` pauses outgoing emails for that event in that journal while keeping in-app notifications active). Unknown or malformed `{placeholders}` are safely left intact without raising formatting errors.
@@ -161,6 +161,15 @@ Collection endpoints accept `page` (1-based, default `1`) and `page_size` (`1..1
   - `GET /api/v1/plagiarism-reports/{report_id}`: Returns the full report detail including `matched_sources` and `potential_double_submission`.
 - **Acceptance Quality Gate (`require_plagiarism_check=true`):** When a journal enables `require_plagiarism_check` and an editor issues `decision="accept"`, acceptance is blocked with `409 Conflict` (`code: "quality_gate_not_met"`) if the manuscript's latest version (`current_version_number`) has no completed plagiarism report (`reason: "plagiarism_report_missing"`) OR if its latest report has status `high_similarity` (`reason: "high_similarity_detected"`). `clean` and `flagged` reports pass without override; a non-COI Chief Editor or System Admin may override either violation via `override_reason` (audited on both `EditorialDecision` and `ManuscriptStatusHistory`).
 
+### Sprint 2 Integration Polish & Stale-Invitation Cleanup (09b)
+
+- **Automatic Stale-Invitation Cancellation & `manuscript_status`:**
+  - Issuing any editorial decision (`accept`, `minor_revision`, `major_revision`, `reject`) automatically transitions remaining `pending` or `accepted` `ReviewInvitation` rows for that review round to `cancelled` in the same transaction (preserving `completed` and `declined` records).
+  - Withdrawing a manuscript (`POST /api/v1/manuscripts/{manuscript_id}/withdraw`) automatically transitions all remaining `pending` or `accepted` `ReviewInvitation` rows for that manuscript to `cancelled`.
+  - `ReviewInvitationResponse` includes additive `manuscript_status` (`ManuscriptStatus`) so clients can render accurate manuscript state on invitation lists and details.
+- **Additive Display Names:** `ManuscriptResponse` includes `assigned_editor_name` (`str | null`) and `ManuscriptStatusHistoryResponse` includes `changed_by_name` (`str | null`, strictly masked to `null` under `double_anonymous` reviewer views alongside `changed_by_id` and `note`).
+- **Server-Side Unassigned Queue Filter (`GET /api/v1/journals/{journal_id}/manuscripts?unassigned_only=true`):** Filters to `assigned_editor_id IS NULL` before pagination for Chief Editors and System Admins. Combining `unassigned_only=true` with `assigned_editor_id` returns `400 Bad Request` (`code: "conflicting_queue_filters"`). For non-chief Handling Editors (who only view manuscripts assigned to themselves), `unassigned_only=true` cleanly returns an empty paginated result (`total: 0, items: []`).
+
 ---
 
 ## 7. Double-Anonymous Field Masking Rules
@@ -176,6 +185,7 @@ Frontend components must expect masked fields to be `null` (or `[]`) depending o
 | `versions[*].uploaded_by_id` | `null` | Uploader user ID | Uploader user ID |
 | `versions[*].original_filename` & `/download` filename | `manuscript_{id}_v{v}.pdf` | Original filename | Original filename |
 | `status_history[*].changed_by_id` | `null` | Actor user ID | Actor user ID |
+| `status_history[*].changed_by_name` | `null` | Actor display name | Actor display name |
 | `status_history[*].note` | `null` | Transition note | Transition note |
 
 ### Review Payload (`GET /api/v1/manuscripts/{id}/reviews`) viewed by the Submitting Author

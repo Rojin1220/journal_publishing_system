@@ -19,6 +19,7 @@ from app.services import (
     manuscript_service,
     notification_service,
     plagiarism_service,
+    review_service,
     workflow_service,
 )
 
@@ -210,6 +211,11 @@ def issue_editorial_decision(
         actor=current_user,
         note=history_note,
         workflow_config=config,
+    )
+    review_service.cancel_open_invitations(
+        db,
+        manuscript_id=manuscript.id,
+        review_round=manuscript.current_review_round,
     )
     db.add(decision_record)
     db.commit()

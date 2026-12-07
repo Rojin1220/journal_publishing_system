@@ -331,8 +331,8 @@ def test_user_search_rbac_query_validation_active_filter_and_minimal_fields(
         assert bad_res.status_code in (400, 422), f"q={bad_q!r}: {bad_res.status_code} {bad_res.text}"
         assert set(bad_res.json().keys()) == {"code", "message", "details"}
 
-    # Chief Editor of an active journal searches case-insensitively across full_name and email
-    # Matches alice (email) and bob (full_name); excludes affiliation_only (carol) and deactivated_match (dave)
+    # Chief Editor of an active journal searches case-insensitively across full_name, email, and affiliation
+    # Matches alice (email), bob (full_name), and affiliation_only (carol); excludes deactivated_match (dave)
     res_chief = client.get(
         "/api/v1/users/search",
         params={"q": "  QuAnTuM  ", "page": 1, "page_size": 1},
@@ -342,7 +342,7 @@ def test_user_search_rbac_query_validation_active_filter_and_minimal_fields(
     body1 = res_chief.json()
     assert body1["page"] == 1
     assert body1["page_size"] == 1
-    assert body1["total"] == 2
+    assert body1["total"] == 3
     assert len(body1["items"]) == 1
     assert set(body1["items"][0].keys()) == {"id", "full_name", "email", "affiliation"}
 
@@ -353,11 +353,25 @@ def test_user_search_rbac_query_validation_active_filter_and_minimal_fields(
     )
     assert res_page2.status_code == 200, res_page2.text
     body2 = res_page2.json()
-    assert body2["total"] == 2
+    assert body2["total"] == 3
     assert len(body2["items"]) == 1
-    matched_ids = {body1["items"][0]["id"], body2["items"][0]["id"]}
-    assert matched_ids == {alice["id"], bob["id"]}
-    assert affiliation_only["id"] not in matched_ids
+
+    res_page3 = client.get(
+        "/api/v1/users/search",
+        params={"q": "quantum", "page": 3, "page_size": 1},
+        headers=admin_headers,
+    )
+    assert res_page3.status_code == 200, res_page3.text
+    body3 = res_page3.json()
+    assert body3["total"] == 3
+    assert len(body3["items"]) == 1
+
+    matched_ids = {
+        body1["items"][0]["id"],
+        body2["items"][0]["id"],
+        body3["items"][0]["id"],
+    }
+    assert matched_ids == {alice["id"], bob["id"], affiliation_only["id"]}
     assert deactivated_match["id"] not in matched_ids
 
     # SQL LIKE wildcards are treated literally, not as catch-all wildcards

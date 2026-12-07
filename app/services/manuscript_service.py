@@ -106,7 +106,10 @@ def get_manuscript_or_404(db: Session, manuscript_id: int) -> Manuscript:
     """Fetch a manuscript with its ordered co-authors or raise 404."""
     manuscript = db.scalar(
         select(Manuscript)
-        .options(selectinload(Manuscript.co_authors))
+        .options(
+            selectinload(Manuscript.co_authors),
+            selectinload(Manuscript.assigned_editor),
+        )
         .where(Manuscript.id == manuscript_id)
     )
     if manuscript is None:
@@ -414,7 +417,10 @@ def list_my_manuscripts_paginated(
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     items = list(
         db.scalars(
-            query.options(selectinload(Manuscript.co_authors))
+            query.options(
+                selectinload(Manuscript.co_authors),
+                selectinload(Manuscript.assigned_editor),
+            )
             .order_by(Manuscript.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)

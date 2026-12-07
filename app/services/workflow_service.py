@@ -16,7 +16,7 @@ from app.models.manuscript import (
 )
 from app.models.user import User
 from app.schemas.manuscript import ManuscriptStatusHistoryResponse
-from app.services import journal_service, manuscript_service, notification_service
+from app.services import journal_service, manuscript_service, notification_service, review_service
 
 _TERMINAL_STATUSES: frozenset[ManuscriptStatus] = frozenset(
     {
@@ -241,6 +241,10 @@ def withdraw_manuscript(
         actor=current_user,
         note=note,
     )
+    review_service.cancel_open_invitations(
+        db,
+        manuscript_id=manuscript.id,
+    )
     db.commit()
     refreshed = manuscript_service.get_manuscript_or_404(db, manuscript.id)
     if previous_status != ManuscriptStatus.DRAFT:
@@ -270,6 +274,7 @@ def list_status_history_responses_for_user(
     entries = list(
         db.scalars(
             select(ManuscriptStatusHistory)
+            .options(selectinload(ManuscriptStatusHistory.changed_by))
             .where(ManuscriptStatusHistory.manuscript_id == manuscript.id)
             .order_by(ManuscriptStatusHistory.id.asc())
         ).all()
@@ -281,7 +286,9 @@ def list_status_history_responses_for_user(
         user=current_user,
     ):
         return [
-            item.model_copy(update={"changed_by_id": None, "note": None})
+            item.model_copy(
+                update={"changed_by_id": None, "changed_by_name": None, "note": None}
+            )
             for item in responses
         ]
     return responses
@@ -296,6 +303,7 @@ def list_journal_manuscripts_paginated(
     page_size: int,
     status_filter: ManuscriptStatus | None = None,
     assigned_editor_id: int | None = None,
+    unassigned_only: bool = False,
 ) -> tuple[list[Manuscript], int]:
     """Return a journal's editorial manuscript queue (excluding private drafts).
 
@@ -304,12 +312,25 @@ def list_journal_manuscripts_paginated(
     """
     journal_service.get_journal_or_404(db, journal_id)
 
+    if unassigned_only and assigned_editor_id is not None:
+        raise BadRequestError(
+            "Cannot combine 'unassigned_only=true' with 'assigned_editor_id'.",
+            code="conflicting_queue_filters",
+            details={
+                "unassigned_only": True,
+                "assigned_editor_id": assigned_editor_id,
+            },
+        )
+
     is_chief_or_admin = current_user.is_system_admin or journal_service.has_journal_role(
         db,
         user=current_user,
         journal_id=journal_id,
         allowed_roles=[JournalRole.CHIEF_EDITOR],
     )
+    if unassigned_only and not is_chief_or_admin:
+        return [], 0
+
     effective_assigned_editor_id = (
         assigned_editor_id if is_chief_or_admin else current_user.id
     )
@@ -333,13 +354,18 @@ def list_journal_manuscripts_paginated(
         )
     if status_filter is not None:
         query = query.where(Manuscript.status == status_filter.value)
-    if effective_assigned_editor_id is not None:
+    if unassigned_only:
+        query = query.where(Manuscript.assigned_editor_id.is_(None))
+    elif effective_assigned_editor_id is not None:
         query = query.where(Manuscript.assigned_editor_id == effective_assigned_editor_id)
 
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     items = list(
         db.scalars(
-            query.options(selectinload(Manuscript.co_authors))
+            query.options(
+                selectinload(Manuscript.co_authors),
+                selectinload(Manuscript.assigned_editor),
+            )
             .order_by(Manuscript.submitted_at.desc(), Manuscript.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
@@ -409,6 +435,7 @@ def assign_handling_editor(
         )
 
     manuscript.assigned_editor_id = candidate.id
+    manuscript.assigned_editor = candidate
     db.add(manuscript)
     db.commit()
     refreshed = manuscript_service.get_manuscript_or_404(db, manuscript.id)

@@ -27,7 +27,7 @@ from app.schemas.notification import (
     JournalEmailTemplateResponse,
     JournalEmailTemplateUpsertRequest,
 )
-from app.services import journal_service, manuscript_service
+from app.services import journal_service, manuscript_service, user_service
 from app.services.email_templates import (
     DEFAULT_EMAIL_TEMPLATES,
     SUPPORTED_EVENT_TYPES,
@@ -625,8 +625,10 @@ def list_email_logs_paginated(
     if status_filter is not None:
         query = query.where(EmailLog.status == status_filter.value)
     if recipient_email is not None and recipient_email.strip():
+        escaped = user_service.escape_like_pattern(recipient_email.strip().lower())
+        pattern = f"%{escaped}%"
         query = query.where(
-            func.lower(EmailLog.recipient_email) == recipient_email.strip().lower()
+            func.lower(EmailLog.recipient_email).like(pattern, escape="\\")
         )
 
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0

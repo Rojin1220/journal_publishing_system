@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.adapters.email import EmailAdapter
@@ -64,6 +64,7 @@ def _to_invitation_response(invitation: ReviewInvitation) -> ReviewInvitationRes
         id=invitation.id,
         manuscript_id=invitation.manuscript_id,
         manuscript_title=invitation.manuscript.title,
+        manuscript_status=ManuscriptStatus(invitation.manuscript.status),
         journal_id=invitation.manuscript.journal_id,
         reviewer_id=invitation.reviewer_id,
         reviewer_name=invitation.reviewer.full_name if invitation.reviewer else None,
@@ -485,6 +486,35 @@ def cancel_invitation(
         email_adapter=email_adapter,
     )
     return _to_invitation_response(loaded)
+
+
+def cancel_open_invitations(
+    db: Session,
+    *,
+    manuscript_id: int,
+    review_round: int | None = None,
+) -> int:
+    """Transition remaining pending or accepted invitations to cancelled in the current transaction."""
+    stmt = (
+        update(ReviewInvitation)
+        .where(
+            ReviewInvitation.manuscript_id == manuscript_id,
+            ReviewInvitation.status.in_(
+                [
+                    ReviewInvitationStatus.PENDING.value,
+                    ReviewInvitationStatus.ACCEPTED.value,
+                ]
+            ),
+        )
+        .values(
+            status=ReviewInvitationStatus.CANCELLED.value,
+            updated_at=datetime.now(UTC),
+        )
+    )
+    if review_round is not None:
+        stmt = stmt.where(ReviewInvitation.review_round == review_round)
+    result = db.execute(stmt)
+    return int(result.rowcount or 0)
 
 
 def submit_review(

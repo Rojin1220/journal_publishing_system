@@ -123,7 +123,7 @@ def set_user_active_status(
     return user
 
 
-def _escape_like_pattern(value: str) -> str:
+def escape_like_pattern(value: str) -> str:
     """Escape SQL LIKE wildcard characters so user input is matched literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -135,7 +135,7 @@ def search_active_users_paginated(
     page: int,
     page_size: int,
 ) -> tuple[list[User], int]:
-    """Search active users by case-insensitive substring across full_name and email."""
+    """Search active users by case-insensitive substring across full_name, email, and affiliation."""
     cleaned = query_text.strip()
     if len(cleaned) < 2:
         raise BadRequestError(
@@ -144,13 +144,14 @@ def search_active_users_paginated(
             details={"min_length": 2},
         )
 
-    escaped = _escape_like_pattern(cleaned.lower())
+    escaped = escape_like_pattern(cleaned.lower())
     pattern = f"%{escaped}%"
     query = select(User).where(
         User.is_active.is_(True),
         or_(
             func.lower(User.full_name).like(pattern, escape="\\"),
             func.lower(User.email).like(pattern, escape="\\"),
+            func.lower(func.coalesce(User.affiliation, "")).like(pattern, escape="\\"),
         ),
     )
 

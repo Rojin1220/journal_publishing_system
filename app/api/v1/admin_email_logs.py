@@ -29,7 +29,7 @@ def list_email_logs(
     ),
     recipient_email: str | None = Query(
         default=None,
-        description="Optional case-insensitive exact filter by recipient email.",
+        description="Optional case-insensitive substring filter by recipient email.",
     ),
     _admin: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
